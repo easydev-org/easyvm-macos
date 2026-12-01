@@ -163,7 +163,23 @@ INSTALLER_LICENCE_AGREE = (1005, 713)
 #
 # (The page's own `Agree`, behind the sheet, is at (1004,713) and WAS right: measured 988..1021 by
 # 708..718. Only the sheet's button was wrong.)
-INSTALLER_LICENCE_SHEET_AGREE = (959, 469)
+# = MEASURED FROM THIS LEG'S OWN FAILURE FRAME, NOT FROM AN OLDER RECORDING ===========
+#
+# The value here was `(959, 469)` - a point BETWEEN the sheet's two buttons and ABOVE their row.
+# MEASURED on run 46709053488, the run that burned its whole 6000 s copy budget at
+# `waiting for 'setup-assistant' (0.9132 differs)`, its own last frame shows the sheet still up:
+#
+#     Disagree   x 846..955   centre  900
+#     Agree      x 964..1073   centre 1018
+#     the row    y 509..536    centre  522
+#
+# A press at (959,469) lands in the 9 px gap between the two buttons and 54 px above them: the sheet
+# never closes, the destination page is never drawn, and the copy wait has nothing to see.
+#
+# THE SHEET IS ALMOST WHERE 26's IS - (1028,523) - which is the check that this is a measurement and
+# not a guess: both installers draw this sheet at the same place, and the number that was wrong was
+# the one carried over from a recording whose window sat elsewhere.
+INSTALLER_LICENCE_SHEET_AGREE = (1018, 522)
 INSTALLER_DESTINATION_CARD = (850, 550)
 INSTALLER_DESTINATION_CONTINUE = (1005, 712)
 
