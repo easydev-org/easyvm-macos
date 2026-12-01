@@ -21,7 +21,7 @@ on:
         description: "the ghcr repository that holds the recovery image and the firmware"
         default: "easydev-org/easyvm-macos"
       daemon_image_tag:
-        default: "v0.0.4"
+        default: "v0.0.5-rc"
       client_image_tag:
         default: "v0.0.5-raw"
 
