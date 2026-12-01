@@ -137,6 +137,24 @@ INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
 # not measuring the fade.
 SETUP_ASSISTANT_RECT = (160, 60, 1400, 900)
 
+# = THE `Uninitialized` LINE, MEASURED ON THIS LEG'S OWN FRAME =======================
+#
+# MEASURED on run 46687281041's frame after the `+89` click: the target disk's detail header reads
+#
+#     Apple Inc. VirtIO Block Media        y 129..152
+#     Uninitialized                        y 143..152, x 378..538
+#     137.44 GB                            (this leg formats a 128 GiB disk; 15's shows 68.72)
+#
+# 15's box is (370,140)-(452,158) and STOPS AT x=452, while this guest's line runs to 538 - the word
+# is `Uninitialized` either way, but the box cut the end of it off. (378,143)-(540,152) holds all of it.
+#
+# AND THE WORD TEST IS GONE. It failed on run 46690972898 with
+#
+#     no disk in the list reported `Uninitialized`
+#
+# on the SAME code that had found the disk on 46687281041 - which is what an OCR test does when the
+# frame is drawn slightly differently. The picture is this leg's own frame, so the test is repeatable.
+UNINITIALIZED_RECT = (378, 143, 540, 152)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -248,6 +266,7 @@ def diff_from(frame, name: str) -> float:
         "erase": ERASE_RECT,
         "installer": INSTALLER_RECT,
         "setup-assistant": SETUP_ASSISTANT_RECT,
+        "uninitialized": UNINITIALIZED_RECT,
     }[name]
     return walk.one_picture(frame, STEPS / ("reference/page-%s.png" % name), rect,
                             threshold=PIXEL_THRESHOLD)
@@ -436,14 +455,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.click(*point)
             await asyncio.sleep(2 * SETTLE_SCALE)
             frame = await vm.screenshot()
-            # = STILL OCR, AND THAT IS A NAMED GAP RATHER THAN A CHOICE ==================
-            #
-            # 15 reads this with `page-uninitialized.png`. THIS LEG CANNOT YET: the picture has to be
-            # a frame of THIS guest's Disk Utility, and 26's own disk detail has never been captured -
-            # every run so far has failed before or at the pane. Reusing 15's picture would be the
-            # mistake this family already made once (a reference from another guest), so the word test
-            # stays until 26 has driven Disk Utility far enough to photograph its own header.
-            if "uninitialized" in (await asyncio.to_thread(frame.read_text)).lower():
+            # A PICTURE, NOT OCR - see UNINITIALIZED_RECT for the run that made this necessary.
+            if diff_from(frame, "uninitialized") <= 0.05:
                 step.note("row at +%d px says `Uninitialized` - that is the target disk" % dy)
                 chosen = True
                 break
