@@ -415,6 +415,33 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # it: MEASURED on t=195 the row does arrive highlighted, but the walk was written against
         # frames where it did not, and clicking a selected row costs nothing while failing to select
         # one costs the run.
+        # = OPENCORE'S PICKER COMES FIRST, AND IT WAITS FOR A KEY =======================
+        #
+        # MEASURED on run 46706147210 (macos-15, FAILED at `the recovery menu` after 309 s):
+        #
+        #     waiting for 'recovery' (0.9839 differs)
+        #
+        # and the frame is not the recovery menu at all. It is OpenCore's own picker:
+        #
+        #     [ macOS Base System ]        <- the only entry, an orange drive icon
+        #     (power)  (restart)
+        #     REL-105 2025-07-07
+        #
+        # `setup.walk` does not have this step because its boot goes through a different path;
+        # `ssh.walk` DOES, and says why in its own words:
+        #
+        #     THE OPENCORE PICKER CAN APPEAR FIRST WHEN THE DISK IS WRITTEN DIRECTLY, AND RETURN
+        #     CHOOSES `main`. MEASURED on run 45931943076 - the first run with `overlay false`. The
+        #     guest reached OpenCore's own boot picker and stayed there ... the walk, which was
+        #     waiting for `select your country or region`, saw nothing but the picker.
+        #
+        # A RETURN PICKS THE HIGHLIGHTED ENTRY, which is the recovery volume, and it is harmless when
+        # the picker does not appear: a Return on the recovery menu's own highlighted row does
+        # nothing this leg does not want.
+        log_step("0 - let OpenCore's picker through, if it is up")
+        await vm.key("ret")
+        await asyncio.sleep(5 * SETTLE_SCALE)
+
         log_step("1 - the recovery menu")
         async with budget(PAGE_BUDGET, "the recovery menu") as step:
             await walk.wait_for_page(step, vm, "recovery",
