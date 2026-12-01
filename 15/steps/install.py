@@ -524,9 +524,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the installer") as step:
             await walk.wait_for_page(step, vm, "installer",
                                      lambda f: diff_from(f, "installer"), work)
+
+        # = THE WINDOW IS DRAWN BEFORE IT IS INTERACTIVE - THE SAME WAIT 26 ALREADY HAS ======
+        #
+        # MEASURED on run 46731843204 (the run that had just been given the corrected sheet
+        # coordinate): it pressed `welcome Continue` at (960,712) - the centre of this leg's own
+        # 2033 blue pixels - 5 s after the page arrived, then pressed the licence, the sheet and the
+        # destination card, and spent the whole 6000 s copy budget at
+        #
+        #     waiting for 'setup-assistant' (0.9132 differs)
+        #
+        # 0.9132 is the SAME NUMBER the previous run printed to the last digit, and it is not the
+        # licence sheet (0.9175) or the welcome card (0.9509): it is a frame that never moved once.
+        # Every press landed on nothing.
+        #
+        # 26 measured this exact fault and already carries the answer: THE INSTALLER DRAWS ITS CARD
+        # FIRST AND ONLY THEN BECOMES THE KEY WINDOW, so a press in that gap is delivered to no
+        # window at all. 26 waits 25 s for the lights to light up; this leg never had the wait, and
+        # its 5 s settle was far too short for the same event.
+        log_step("  let the installer window become active")
+        await asyncio.sleep(25 * SETTLE_SCALE)
+
         log_step("  welcome Continue")
         await vm.click(*INSTALLER_WELCOME_CONTINUE)
-        await asyncio.sleep(5 * SETTLE_SCALE)
+        await asyncio.sleep(8 * SETTLE_SCALE)
         log_step("  agree to the licence")
         await vm.click(*INSTALLER_LICENCE_AGREE)
         await asyncio.sleep(5 * SETTLE_SCALE)
