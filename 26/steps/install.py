@@ -327,7 +327,24 @@ CANCEL_SHEET_CONTINUE = (960, 508)
 OPENCORE_MACOS_INSTALLER = (731, 547)
 # WHEN THE NUDGE FIRES. The walk's own number (`nudge 1800`), and its comment says why: it fires at
 # the halfway point of the copy wait and leaves time to see whether the reset worked.
-NUDGE_AFTER = 30 * 60
+# = 80 MINUTES, BECAUSE AT 30 THIS FILE RESET A HEALTHY INSTALL =======================
+#
+# MEASURED on this cluster's own 26 guest (2026-12-01), the first run that got past the licence
+# sheet and actually copied:
+#
+#     19:41:07  the copy starts
+#     20:10:04  minute 28.9  the installer's own words: "about 20 minutes remaining"
+#     20:10:45  minute 29.6  screen blank (the installer restarting the machine)
+#     20:11:26  minute 30.0  NUDGE - press OpenCore's row, reset the machine
+#
+# So at the old 30 minutes this file would have reset an install that had TWENTY MINUTES LEFT and was
+# saying so. A reset there destroys the work and starts the copy again.
+#
+# The recording this file was written from had its black stretch end at t=2193 (36.5 minutes) and the
+# Setup Assistant arrive at t=2209, so a healthy copy finishes well inside an hour. 80 minutes leaves
+# the last 20 of the 100-minute budget for a reset to be seen to work or not - which is the only
+# reason to reset at all.
+NUDGE_AFTER = 80 * 60
 
 
 async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
@@ -362,13 +379,16 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
     Assistant arrived after it. So the nudge is not a safety net here - on that run it was the step
     that made the stage finish.
 
-    `vm.reset()` IS NOT IN THE CLIENT YET, and that is a NAMED GAP rather than a silent omission:
-    the daemon's `ResetMachine()` (QMP `system_reset`, the exact call the walk's `acpi: reset`
-    makes) exists and is wired into `internal/run`, but there is no HTTP command for it, so a
-    Python leg cannot ask. Until there is one this file calls `vm.reset()` and the call will raise
-    `AttributeError` on a runner - WHICH IS THE HONEST FAILURE: a leg that cannot reset cannot
-    complete a stalled 26 install, and failing at the call site names the missing piece. The
-    alternative - sleeping longer - would look like progress and produce a timeout with no reason.
+    `vm.acpi("reset")` IS THE CLIENT'S OWN NAME FOR THIS, and `vm.reset()` DOES NOT EXIST.
+    MEASURED on this cluster's own 26 guest (2026-12-01): the install ran normally to "about 20
+    minutes remaining", the screen went blank as the installer restarted the machine, the nudge
+    fired at 30 minutes and the leg died on
+
+        AttributeError: 'AsyncEasyVM' object has no attribute 'reset'
+
+    - not on a stall. `AsyncEasyVM.acpi(what)` sends QMP `system_reset` for "reset", which is the
+    exact call the walk's `acpi: reset` makes, and the daemon accepts it. The reset was never the
+    missing piece; the NAME was.
     """
     import time as _time
     started = _time.monotonic()
@@ -406,7 +426,7 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
                       % (elapsed / 60.0))
             await vm.click(*OPENCORE_MACOS_INSTALLER)
             await asyncio.sleep(15 * SETTLE_SCALE)
-            await vm.reset()
+            await vm.acpi("reset")
             await asyncio.sleep(60 * SETTLE_SCALE)
             continue
         step.note("minute %.1f: waiting for the Setup Assistant (the black screen is normal); "
