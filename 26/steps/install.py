@@ -180,7 +180,15 @@ ERASE_NAME = "Macintosh HD"
 ERASE_CONFIRM = (1154, 650)
 ERASE_DONE = (1147, 614)
 
-INSTALLER_WELCOME_CONTINUE = (960, 712)
+# = MEASURED FROM THIS LEG'S OWN `page-installer.png`, NOT 15's ======================
+#
+# 15's Continue sits at y 698..726; this leg's sits at y 707..734 - EIGHT PIXELS LOWER, because its
+# installer window draws lower. `(960,712)` is 15's centre and is the TOP EDGE of this leg's button,
+# which is where a click can miss the control and hit the card behind it.
+#
+# MEASURED on run 46713784785: with 15's coordinate, `welcome Continue` was pressed and the installer
+# stayed on its welcome card for six minutes while the copy loop waited.
+INSTALLER_WELCOME_CONTINUE = (960, 720)
 INSTALLER_LICENCE_AGREE = (1005, 713)
 # THE SHEET'S `Agree` - 15's (1018,520) IS 51 PX BELOW THE BUTTON. MEASURED on 15's own 3874-frame
 # recording: the sheet's button is x 866..1053, y 446..492, centre (959,469), while (1018,520) lands
