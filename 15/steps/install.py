@@ -292,14 +292,20 @@ async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
     the `Back`/`Continue` row - because the list scrolls to whichever country is highlighted and a
     narrower box would depend on that.
     """
-    while True:
-        frame = await vm.screenshot()
-        if diff_from(frame, "setup-assistant") <= 0.05:
-            step.note("the Setup Assistant is up (`Select Your Country or Region`)")
-            return
-        step.note("waiting for the Setup Assistant (%.4f differs)"
-                  % diff_from(frame, "setup-assistant"))
-        await step.sleep(20)
+    # = THE POINTER MOVES BEFORE EVERY SCREENSHOT, AND THAT IS NOT DECORATION ===========
+    #
+    # This was written as a bare `while True: screenshot()` and MEASURED on run 46630889361: the
+    # comparison read `0.9806 differs` for SEVENTY MINUTES without moving by a single digit. That is
+    # the signature `walk.wait_for_page` already documents from pearos run 46426659587 - "a first-page
+    # wait read a constant 0.0560 for its whole 900-second budget and the frame it uploaded had a
+    # MEAN OF 0.1 - a completely black screen". The copy takes hours, macOS blanks the session, and a
+    # blank draws no page, so no picture can match however long the wait runs.
+    #
+    # So the wait is `walk.wait_for_page`, which clicks the bottom edge of the frame - where nothing
+    # can be pressed - before each comparison. It also prints the number on every poll, so a falling
+    # value says the page is arriving and a still one says the screen is not being drawn.
+    await walk.wait_for_page(step, vm, "setup-assistant",
+                             lambda f: diff_from(f, "setup-assistant"), poll=20.0)
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
