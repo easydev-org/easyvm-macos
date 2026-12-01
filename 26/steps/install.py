@@ -354,18 +354,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(6 * SETTLE_SCALE)
 
         # = 2 - DISK UTILITY: read the first disk, then press Erase (top right). ==========
-        log_step("2 - Disk Utility")
-        async with budget(PAGE_BUDGET, "Disk Utility") as step:
-            await walk.wait_for_page(step, vm, "diskutility",
-                                     lambda f: diff_from(f, "diskutility"), work)
-        # = FULL-SCREEN FIRST, THEN THE TARGET DISK, THEN THE MENU. ====================
+        # = 2 - DISK UTILITY: GO FULL-SCREEN, THEN WAIT FOR THE PAGE. ===================
+        #
+        # = THE ORDER HERE IS A MEASURED FAULT, AND IT COST A 300 s TIMEOUT =============
+        #
+        # `page-diskutility.png` was cut from a FULL-SCREEN frame, and so is DISKUTILITY_RECT
+        # (20,95)-(260,210). MEASURED on this cluster's own frames: while the window is still
+        # windowed that box is LIT 0.0000 and the disk list is at (420,350)-(670,480), lit 0.2408.
+        # So a wait for `diskutility` placed BEFORE the full-screen step can never be satisfied -
+        # macOS 15's log says `waiting for 'diskutility' (0.4503 differs)` until the budget runs out.
         #
         # MEASURED by walking macOS 15 by hand on this cluster (docs/LOCAL-WALK-MEASURED.md); this
-        # family draws the same Disk Utility, so the same three facts hold:
+        # family draws the same Disk Utility, so the same three facts hold once it is full-screen:
         #
         #   1  the window must be FULL-SCREENED before any coordinate means anything
         #   2  there are TWO disks and only the one whose detail says `Uninitialized` is the target
         #   3  `Erase` is reached through `Edit -> Erase...`; the toolbar icon does nothing
+        log_step("2 - Disk Utility")
         log_step("  full-screen it (the green traffic-light button)")
         frame = await vm.screenshot()
         corner = await asyncio.to_thread(place.window_origin, frame)
@@ -373,6 +378,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             raise SystemExit("Disk Utility's window is not on screen - no green button found")
         await vm.click(corner[0] + 6, corner[1] + 6)
         await asyncio.sleep(6 * SETTLE_SCALE)
+        async with budget(PAGE_BUDGET, "Disk Utility") as step:
+            await walk.wait_for_page(step, vm, "diskutility",
+                                     lambda f: diff_from(f, "diskutility"), work)
 
         log_step("  pick the disk whose detail says `Uninitialized`")
         chosen = False

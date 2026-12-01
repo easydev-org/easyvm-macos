@@ -298,15 +298,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(*RECOVERY_CONTINUE)
         await asyncio.sleep(6 * SETTLE_SCALE)
 
-        # = 2 - DISK UTILITY: read the first disk, then press Erase (top right). ==========
+        # = 2 - DISK UTILITY: GO FULL-SCREEN, THEN WAIT FOR THE PAGE. ===================
+        #
+        # = THE ORDER HERE IS A MEASURED FAULT, AND IT COST RUN 46601469436 A 300 s TIMEOUT ==
+        #
+        # `page-diskutility.png` was cut from a FULL-SCREEN frame, and so is DISKUTILITY_RECT
+        # (20,95)-(260,210). MEASURED on this cluster's own frames: while the window is still
+        # windowed, that box is LIT 0.0000 and the disk list is at (420,350)-(670,480), lit 0.2408.
+        # So a wait for `diskutility` placed BEFORE the full-screen step could never be satisfied -
+        # the CI log says `waiting for 'diskutility' (0.4503 differs)` until the budget ran out.
+        #
+        # The full-screen comes first and the wait follows it.
         log_step("2 - Disk Utility")
-        async with budget(PAGE_BUDGET, "Disk Utility") as step:
-            await walk.wait_for_page(step, vm, "diskutility",
-                                     lambda f: diff_from(f, "diskutility"), work)
-        # = FULL-SCREEN FIRST. MEASURED: windowed, this page has `Erase` at (+756,+519) from the
-        # window corner; full-screen it is at (1690,63). EVERY rectangle and click after this step
-        # is wrong unless the window is full-screen, which is why the walk does it before anything
-        # else and why its own step is called `make disk utility full screen`.
         log_step("  full-screen it (the green traffic-light button)")
         frame = await vm.screenshot()
         corner = await asyncio.to_thread(place.window_origin, frame)
@@ -314,7 +317,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             raise SystemExit("Disk Utility's window is not on screen - no green button found")
         await vm.click(corner[0] + 6, corner[1] + 6)   # the green button's own centre
         await asyncio.sleep(6 * SETTLE_SCALE)
-
+        async with budget(PAGE_BUDGET, "Disk Utility") as step:
+            await walk.wait_for_page(step, vm, "diskutility",
+                                     lambda f: diff_from(f, "diskutility"), work)
         # = THE TWO DISKS. MEASURED: the first row is the sparse raw disk (`68.72 GB` here,
         # `Uninitialized`, `disk0`); the second is OpenCore's boot.img (`268.4 MB`,
         # `GUID Partition Map`, `disk1`). ONLY THE UNINITIALISED ONE IS THE INSTALL TARGET, and the
