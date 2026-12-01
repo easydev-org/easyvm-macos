@@ -88,9 +88,14 @@ RECOVERY_RECT = (719, 178, 1200, 620)      # the menu's card
 ERASE_RECT = (720, 440, 1200, 680)         # the erase sheet
 # THE INSTALLER'S OWN CARD. MEASURED on the frame this cluster drew: lit 0.124.
 INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
-# THE SETUP ASSISTANT'S CARD, which is this stage's END. MEASURED on the frame this cluster drew
-# when the hand walk reached it: `Select Your Country or Region`, lit 0.993 over this box.
-SETUP_ASSISTANT_RECT = (560, 236, 1360, 840)
+# THE SETUP ASSISTANT'S TITLE, which is this stage's END - NOT its whole card.
+#
+# MEASURED, and the card was the wrong rectangle: the assistant's card and the DESKTOP are both
+# light grey, so over (560,236)-(1360,840) the two frames differ by only 4.4% - UNDER the 5% cut,
+# which means a finished desktop would have been accepted as the Setup Assistant. The title line
+# tells them apart: over (700,380)-(1220,470) this pane scores 0.0000 against itself, the DESKTOP
+# 0.0846 and the Recovery menu 0.9328.
+SETUP_ASSISTANT_RECT = (700, 380, 1220, 470)
 
 # THE `Uninitialized` LINE UNDER THE DISK'S NAME, in Disk Utility's detail header.
 # MEASURED on this cluster's own full-screen frames: the line is x 370..452, y 140..158, and it
