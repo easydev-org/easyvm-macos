@@ -76,13 +76,21 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # this Disk Utility window sits lower on a runner than in the picture the rectangle came from.
 # Over (420,350)-(670,480) - the `Internal` rows and the highlighted `disk2s1` - the runner's own
 # frame is lit 0.272 and the page is unmistakable.
-DISKUTILITY_RECT = (420, 350, 670, 480)
-RECOVERY_RECT = (730, 470, 1190, 620)      # the menu's card
-ERASE_RECT = (840, 480, 1340, 660)         # the erase sheet
+# = MEASURED ON THE FRAMES THIS CLUSTER DREW, NOT ON A POD'S ============================
+#
+# `(420,350)-(670,480)` was cut from a CI frame of a WINDOWED Disk Utility; after the full-screen
+# step that this leg now performs first, the disk list is at the top left of the whole screen.
+# MEASURED on the full-screen frame: (20,95)-(260,210) is lit 0.285 and holds both `Internal` rows.
+DISKUTILITY_RECT = (20, 95, 260, 210)
+# THE RECOVERY MENU'S CARD. MEASURED on the frame this cluster drew: (719,178)-(1200,620), lit 0.253.
+RECOVERY_RECT = (719, 178, 1200, 620)      # the menu's card
+# THE ERASE SHEET'S DIALOG. MEASURED on the frame this cluster drew: lit 0.216 over this box.
+ERASE_RECT = (720, 440, 1200, 680)         # the erase sheet
 ROW_OFFSETS = (65, 99)
 EDIT_MENU = (198, 13)
 ERASE_MENU_ITEM = (200, 92)
-INSTALLER_RECT = (820, 430, 1100, 560)     # the installer's Continue card
+# THE INSTALLER'S OWN CARD. MEASURED on the frame this cluster drew: lit 0.124.
+INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
 # THE SETUP ASSISTANT'S CARD, which is where this stage ends. MEASURED: it is a light card on a
 # near-white screen (mean 230), and the rectangle is the card rather than the screen so the wait is
 # not measuring the fade.
