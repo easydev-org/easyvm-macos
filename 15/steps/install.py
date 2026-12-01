@@ -139,7 +139,25 @@ ERASE_DONE = (1143, 601)
 
 INSTALLER_WELCOME_CONTINUE = (960, 712)
 INSTALLER_LICENCE_AGREE = (1005, 713)
-INSTALLER_LICENCE_SHEET_AGREE = (1018, 520)
+# = THE SHEET'S `Agree`, MEASURED ON THIS LEG'S OWN FRAME ============================
+#
+# MEASURED on run 46680678449's recording (the 3874-frame mp4 of the 3905 s failure). The licence
+# sheet is up from t=2 to the end and reads:
+#
+#     I have read and agree to the terms of the software license agreement.
+#     [ Disagree ]   [ Agree ]
+#
+#     its `Agree`:  x 866..1053, y 446..492   centre (959, 469)
+#     this was:     (1018, 520)               <- 51 px BELOW the button
+#
+# A CLICK AT (1018,520) LANDS UNDERNEATH IT, on the page behind the sheet, so the sheet never closes.
+# The leg then waited 3600 s for a Setup Assistant that could not appear - the frame never changed
+# once, mean 22.9 for 3874 frames - which is what `waiting for 'setup-assistant' (0.9132 differs)`
+# printing the SAME number for fifty-four minutes looks like.
+#
+# (The page's own `Agree`, behind the sheet, is at (1004,713) and WAS right: measured 988..1021 by
+# 708..718. Only the sheet's button was wrong.)
+INSTALLER_LICENCE_SHEET_AGREE = (959, 469)
 INSTALLER_DESTINATION_CARD = (850, 550)
 INSTALLER_DESTINATION_CONTINUE = (1005, 712)
 

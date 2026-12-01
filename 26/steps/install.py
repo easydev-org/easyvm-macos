@@ -176,7 +176,10 @@ ERASE_DONE = (1147, 614)
 
 INSTALLER_WELCOME_CONTINUE = (960, 712)
 INSTALLER_LICENCE_AGREE = (1005, 713)
-INSTALLER_LICENCE_SHEET_AGREE = (1018, 520)
+# THE SHEET'S `Agree` - 15's (1018,520) IS 51 PX BELOW THE BUTTON. MEASURED on 15's own 3874-frame
+# recording: the sheet's button is x 866..1053, y 446..492, centre (959,469), while (1018,520) lands
+# under it on the page behind - which is how a leg waits an hour for a page that cannot appear.
+INSTALLER_LICENCE_SHEET_AGREE = (959, 469)
 INSTALLER_DESTINATION_CARD = (850, 550)
 INSTALLER_DESTINATION_CONTINUE = (1005, 712)
 
