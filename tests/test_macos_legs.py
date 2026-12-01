@@ -147,6 +147,20 @@ def test_no_page_picture_is_confusable_with_another() -> None:
         if len(pics) < 2:
             continue
         mod = _module(leg)
+        # ONLY THE PAGES THIS LEG'S install.py KNOWS. `ssh.py` ships its own pictures in the same
+        # directory, and those rectangles live in THAT file - asking install.py's `diff_from` about
+        # them is a KeyError, not a finding. The ssh leg's own pictures are checked by
+        # `test_ssh_panes_tell_apart`.
+        known = set(mod.diff_from.__code__.co_consts[1]) if False else None
+        names = set()
+        import inspect as _i
+        src = _i.getsource(mod.diff_from)
+        for cand in pics:
+            if '"%s"' % cand in src:
+                names.add(cand)
+        for name in list(pics):
+            if name not in names:
+                pics.pop(name)
         for name, frame in pics.items():
             scores = sorted((mod.diff_from(frame, other), other) for other in pics)
             own = dict((o, v) for v, o in scores)[name]
@@ -262,6 +276,46 @@ def test_the_two_disks_tell_apart_by_their_detail_line() -> None:
         if got_match != want_match:
             problems.append("%s: diff %.4f -> match=%s, wanted %s" % (label, d, got_match, want_match))
     assert not problems, "\n    ".join(["the disk line does not separate the two disks:"] + problems)
+
+
+def test_ssh_panes_tell_apart() -> None:
+    """THE SSH LEG'S WIZARD PANES MUST EACH BE CLOSEST TO THEIR OWN PICTURE.
+
+    = MEASURED BY WALKING THE WIZARD BY HAND ON THIS CLUSTER ==========================
+
+    Fourteen panes, each answered once. If two of them share a rectangle or a picture, the leg
+    presses one page's buttons on another - the fault that made the Linux legs format the wrong
+    disk. Measured with the captured frames: every pane scores 0.0000 against itself and the
+    nearest OTHER pane is 0.0285 away, against a 0.012 cut.
+    """
+    import importlib.util
+
+    path = HERE / "15/steps/ssh.py"
+    if not path.exists():
+        return
+    spec = importlib.util.spec_from_file_location("_ssh_15", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    from easyvm import Frame
+    ref = HERE / "15/steps/reference"
+    panes = {}
+    for p in sorted(ref.glob("page-*.png")):
+        name = p.stem.replace("page-", "")
+        if '"%s"' % name in __import__("inspect").getsource(mod.diff_from):
+            panes[name] = Frame(png=p.read_bytes(), width=1920, height=1080)
+    assert len(panes) >= 10, "the ssh leg ships only %d panes" % len(panes)
+
+    problems = []
+    for name, frame in panes.items():
+        scores = sorted((mod.diff_from(frame, other), other) for other in panes)
+        own = dict((o, v) for v, o in scores)[name]
+        other_v, other_n = [(v, o) for v, o in scores if o != name][0]
+        if own > 0.01:
+            problems.append("%s reads %.4f against ITSELF" % (name, own))
+        elif other_v <= 0.012:
+            problems.append("%s reads %.4f as `%s`" % (name, other_v, other_n))
+    assert not problems, "\n    ".join(["a wizard pane cannot be told from another:"] + problems)
 
 
 def main() -> int:

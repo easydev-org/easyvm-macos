@@ -70,22 +70,23 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # title sits centred near the top of it, while the body below carries a list that scrolls to whatever
 # row is selected and a spinner that turns. Comparing the title row is what makes two panes of the same
 # wizard tell apart; comparing the card does not, because they all share it.
-COUNTRY_RECT = (600, 400, 1320, 460)
-TRANSFER_RECT = (600, 320, 1320, 380)
-LANGUAGES_RECT = (600, 300, 1320, 360)
-ACCESSIBILITY_RECT = (600, 320, 1320, 380)
-PRIVACY_RECT = (600, 320, 1320, 380)
-ACCOUNT_RECT = (600, 300, 1320, 360)
-APPLE_RECT = (600, 300, 1320, 360)
-TERMS_RECT = (600, 200, 1320, 260)
-LOCATION_RECT = (600, 320, 1320, 380)
-TIMEZONE_RECT = (600, 320, 1320, 380)
-ANALYTICS_RECT = (600, 320, 1320, 380)
-SCREENTIME_RECT = (600, 320, 1320, 380)
-LOOK_RECT = (600, 320, 1320, 380)
-UPDATE_RECT = (600, 320, 1320, 380)
+COUNTRY_RECT = (759, 306, 1158, 723)
+TRANSFER_RECT = (648, 318, 1270, 681)
+LANGUAGES_RECT = (724, 309, 1194, 709)
+ACCESSIBILITY_RECT = (635, 309, 1284, 649)
+PRIVACY_RECT = (716, 317, 1198, 693)
+ACCOUNT_RECT = (646, 306, 1272, 617)
+APPLE_RECT = (631, 324, 1281, 778)
+TERMS_RECT = (632, 306, 1287, 752)
+LOCATION_RECT = (722, 313, 1197, 605)
+TIMEZONE_RECT = (722, 417, 1193, 662)
+ANALYTICS_RECT = (693, 314, 1226, 677)
+SCREENTIME_RECT = (729, 306, 1190, 713)
+LOOK_RECT = (626, 306, 1289, 646)
+UPDATE_RECT = (628, 311, 1291, 501)
 LICENCE_RECT = (600, 200, 1320, 300)
-DESKTOP_RECT = (0, 0, 1920, 60)            # the menu bar; a Finder menu is what says "desktop"
+WELCOME_RECT = (640, 480, 1290, 600)        # `Welcome to Mac`, between the wizard and the desktop
+DESKTOP_RECT = (0, 0, 1920, 40)            # the menu bar; a Finder menu is what says "desktop"
 SETTINGS_RECT = (590, 290, 1350, 690)       # System Settings, with its sidebar
 REMOTE_LOGIN_RECT = (750, 330, 1200, 390)   # the Remote Login sheet's two-line header
 # THE SHEET WITH THE SWITCH ON - the row macOS draws listing who may log in.
@@ -166,6 +167,7 @@ def diff_from(frame, name: str) -> float:
         "look": LOOK_RECT,
         "update": UPDATE_RECT,
         "licence": LICENCE_RECT,
+        "welcome": WELCOME_RECT,
         "desktop": DESKTOP_RECT,
         "settings": SETTINGS_RECT,
         "remote-login": REMOTE_LOGIN_RECT,
@@ -374,6 +376,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
         await answer_pane(vm, "update", work, update)
 
+        # = `Welcome to Mac` IS A PAGE THE WALK DOES NOT NAME, AND IT SITS BETWEEN THE WIZARD AND
+        # THE DESKTOP. MEASURED on this cluster by walking the wizard by hand: after the last pane's
+        # Continue the guest draws a black screen with `Welcome to Mac` and a single `Continue` at
+        # (960,974), and NOTHING happens until that is pressed. The walk went straight from its last
+        # pane to `input esc`, so it waited on a desktop that could not appear.
+        log_step("  `Welcome to Mac`")
+        async with budget(PANE_BUDGET, "the Welcome to Mac page") as step:
+            await walk.wait_for_page(step, vm, "welcome", lambda f: diff_from(f, "welcome"), work)
+        await press(vm, (960, 974), 20)
+
         # = THE MIGRATION ASSISTANT IS A PANE NOBODY EXPECTED, AND ITS `Not now` IS AT THE BOTTOM
         # LEFT - no other pane in this wizard puts its forward control there. MEASURED from run 3's
         # recording (t=960s): without this the wizard stays open and Escape/Command-Q raise
@@ -412,6 +424,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("4 - the desktop")
         async with budget(PANE_BUDGET, "the desktop") as step:
             await walk.wait_for_page(step, vm, "desktop", lambda f: diff_from(f, "desktop"), work)
+        # = THE KEYBOARD SETUP ASSISTANT IS UP ON A FIRST LOGIN, AND THE WALK DOES NOT KNOW IT.
+        #
+        # MEASURED on this cluster: the desktop arrives WITH a `Keyboard Setup Assistant` window on
+        # it - `Your Apple device cannot be identified...` with `Quit` at (1221,823). It is modal
+        # enough to take the keystrokes that open Spotlight, so it is closed first. `Quit`, not
+        # `Continue`: the keyboard already works, and Continue opens a wizard of its own.
+        log_step("  dismiss the Keyboard Setup Assistant, if it is up")
+        await press(vm, (1221, 823), 4)
         await vm.key("esc")
         await asyncio.sleep(2 * SETTLE_SCALE)
 
