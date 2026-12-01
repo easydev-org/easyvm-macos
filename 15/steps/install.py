@@ -180,8 +180,22 @@ INSTALLER_LICENCE_AGREE = (1005, 713)
 # not a guess: both installers draw this sheet at the same place, and the number that was wrong was
 # the one carried over from a recording whose window sat elsewhere.
 INSTALLER_LICENCE_SHEET_AGREE = (1018, 522)
-INSTALLER_DESTINATION_CARD = (850, 550)
-INSTALLER_DESTINATION_CONTINUE = (1005, 712)
+# = MEASURED ON A FRAME THAT HAS BOTH CARDS, NOT ON 15's OLD WALK NUMBER ==============
+#
+# MEASURED on this cluster's own 26 guest, the page that shows `Macintosh HD` and `macOS Base
+# System` side by side:
+#
+#     card 1   x  806..955   centre 880      y 520..656   centre 588
+#     card 2   x 1003..1070  centre 1036
+#     Continue x 958..1032   centre 995      y 707..734   centre 720
+#
+# The value here was `(850, 550)`, carried from the walk: 850 is INSIDE the card's x range but 550 is
+# only 30 px below the card's TOP EDGE, in its icon's padding. MEASURED as the run that never
+# advanced: macos-15 spent its whole copy budget at `waiting for 'setup-assistant' (0.9132 differs)`
+# - a number that is not a blank screen (a black frame reads 0.9540 and a dark one 0.9474) and is
+# the destination page, still waiting to be told which card to install onto.
+INSTALLER_DESTINATION_CARD = (880, 588)
+INSTALLER_DESTINATION_CONTINUE = (995, 720)
 
 # THE SETUP ASSISTANT IS THE END. Its first pane depends on the recovery session; the walk this
 # replaces lists exactly these five, and any ONE of them is the end.
@@ -559,6 +573,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(5 * SETTLE_SCALE)
         await vm.click(*INSTALLER_DESTINATION_CONTINUE)
         await asyncio.sleep(10 * SETTLE_SCALE)
+
 
         # = 7 - THE COPY RUNS, and this stage ends at the SETUP ASSISTANT. =================
         log_step("7 - the copy, until the Setup Assistant appears")
