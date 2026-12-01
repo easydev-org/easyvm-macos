@@ -109,7 +109,18 @@ DISKUTILITY_RECT = (20, 95, 260, 130)
 RECOVERY_RECT = (719, 178, 1200, 620)      # the menu's card
 # THE ERASE SHEET'S DIALOG. MEASURED on the frame this cluster drew: lit 0.216 over this box.
 ERASE_RECT = (720, 440, 1200, 680)         # the erase sheet
-ROW_OFFSETS = (65, 99)
+# = THE TWO ROWS, MEASURED ON THIS LEG'S OWN FRAME ===================================
+#
+# 15's are (65, 99) and they are wrong here by ten pixels. MEASURED on run 46683540258's frame
+# (`page-diskutility-failing.png`), with the window's top-left at y=41:
+#
+#     y 106   the first `Apple Inc. VirtIO Block Media`   -> +65
+#     y 130   the second one                              -> +89
+#
+# 15's second row sits at +99 because its Disk Utility draws taller rows. A click ten pixels below a
+# row lands on the gap, and the loop then reads the PREVIOUS row's detail - which is how a leg
+# decides the wrong disk is its target.
+ROW_OFFSETS = (65, 89)
 EDIT_MENU = (198, 13)
 ERASE_MENU_ITEM = (200, 92)
 # THE INSTALLER'S OWN CARD. MEASURED on the frame this cluster drew: lit 0.124.
@@ -415,6 +426,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.click(*point)
             await asyncio.sleep(2 * SETTLE_SCALE)
             frame = await vm.screenshot()
+            # = STILL OCR, AND THAT IS A NAMED GAP RATHER THAN A CHOICE ==================
+            #
+            # 15 reads this with `page-uninitialized.png`. THIS LEG CANNOT YET: the picture has to be
+            # a frame of THIS guest's Disk Utility, and 26's own disk detail has never been captured -
+            # every run so far has failed before or at the pane. Reusing 15's picture would be the
+            # mistake this family already made once (a reference from another guest), so the word test
+            # stays until 26 has driven Disk Utility far enough to photograph its own header.
             if "uninitialized" in (await asyncio.to_thread(frame.read_text)).lower():
                 step.note("row at +%d px says `Uninitialized` - that is the target disk" % dy)
                 chosen = True
