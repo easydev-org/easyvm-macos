@@ -118,6 +118,18 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
     `-rtc base=utc` keeps its clock sane. Each was in the walk, and none is this file's to change.
     """
     return [
+        # = `-machine q35,accel=kvm` IS NOT OPTIONAL, AND I LEFT IT OUT ==================
+        #
+        # MEASURED on run 46584657636: qemu printed
+        #     qemu-system-x86_64: warning: TCG doesn't support requested feature: ... invtsc
+        # and macOS panicked on the Apple logo for 305 seconds. WITHOUT `-machine` qemu uses its
+        # default machine and NO ACCELERATOR, so everything ran under TCG - fifty times slower, and
+        # without the CPU flags macOS asks for.
+        #
+        # The walk this file replaces has `machine "q35,accel=kvm,vmport=off"` on its boot step, and
+        # every Linux leg here has the same line. This one was copied from the walk's `args:` list,
+        # which does NOT contain it - the machine is a separate field in the walk's own syntax.
+        "-machine", "q35,accel=kvm,vmport=off",
         "-m", "12288",
         "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
                  "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
