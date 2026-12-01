@@ -116,7 +116,10 @@ def extract_named(raw: pathlib.Path, wanted: dict[str, pathlib.Path]) -> None:
 async def prepare(work: pathlib.Path) -> None:
     work = pathlib.Path(work)
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-macos")
-    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""))
+    # SEE THE WINDOWS LEGS: the default 120 s read timeout fires on a large layer. These are
+    # smaller (847 MiB recovery, 258 MiB firmware) but the same reason applies, and a prepare that
+    # dies on a slow read costs a whole leg.
+    registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""), timeout=600.0)
 
     log_step("recovery image", RECOVERY_TAG)
     raw = work / "recovery.dmg.tag"
