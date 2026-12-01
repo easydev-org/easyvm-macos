@@ -90,6 +90,6 @@ jobs:
             "out": "macos15.raw",
             "publish": "macos15",
             "seed": "",
-            "timeout": 180
+            "timeout": 240
           }
         ]

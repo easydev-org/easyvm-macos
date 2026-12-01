@@ -90,6 +90,6 @@ jobs:
             "out": "macos26.raw",
             "publish": "macos26",
             "seed": "",
-            "timeout": 180
+            "timeout": 240
           }
         ]
