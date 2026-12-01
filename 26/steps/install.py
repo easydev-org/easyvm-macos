@@ -52,7 +52,7 @@ STEPS = pathlib.Path(__file__).resolve().parent
 
 import sys as _sys
 _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from lib import walk  # noqa: E402
+from lib import walk, place  # noqa: E402
 
 # = THE BUDGETS ARE THE WALK'S OWN =====================================================
 #
@@ -79,6 +79,9 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 DISKUTILITY_RECT = (420, 350, 670, 480)
 RECOVERY_RECT = (730, 470, 1190, 620)      # the menu's card
 ERASE_RECT = (840, 480, 1340, 660)         # the erase sheet
+ROW_OFFSETS = (65, 99)
+EDIT_MENU = (198, 13)
+ERASE_MENU_ITEM = (200, 92)
 INSTALLER_RECT = (820, 430, 1100, 560)     # the installer's Continue card
 # THE SETUP ASSISTANT'S CARD, which is where this stage ends. MEASURED: it is a light card on a
 # near-white screen (mean 230), and the rectangle is the card rather than the screen so the wait is
@@ -347,10 +350,43 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "Disk Utility") as step:
             await walk.wait_for_page(step, vm, "diskutility",
                                      lambda f: diff_from(f, "diskutility"), work)
-        log_step("  read the first disk, then press `Erase`")
-        await vm.click(*DISK_UTILITY_FIRST_DISK)
+        # = FULL-SCREEN FIRST, THEN THE TARGET DISK, THEN THE MENU. ====================
+        #
+        # MEASURED by walking macOS 15 by hand on this cluster (docs/LOCAL-WALK-MEASURED.md); this
+        # family draws the same Disk Utility, so the same three facts hold:
+        #
+        #   1  the window must be FULL-SCREENED before any coordinate means anything
+        #   2  there are TWO disks and only the one whose detail says `Uninitialized` is the target
+        #   3  `Erase` is reached through `Edit -> Erase...`; the toolbar icon does nothing
+        log_step("  full-screen it (the green traffic-light button)")
+        frame = await vm.screenshot()
+        corner = await asyncio.to_thread(place.window_origin, frame)
+        if corner is None:
+            raise SystemExit("Disk Utility's window is not on screen - no green button found")
+        await vm.click(corner[0] + 6, corner[1] + 6)
+        await asyncio.sleep(6 * SETTLE_SCALE)
+
+        log_step("  pick the disk whose detail says `Uninitialized`")
+        chosen = False
+        for dy in ROW_OFFSETS:
+            frame = await vm.screenshot()
+            point = await asyncio.to_thread(place.at, frame, 40, dy)
+            if point is None:
+                raise SystemExit("the disk list is not on screen - no window corner found")
+            await vm.click(*point)
+            await asyncio.sleep(2 * SETTLE_SCALE)
+            frame = await vm.screenshot()
+            if "uninitialized" in (await asyncio.to_thread(frame.read_text)).lower():
+                step.note("row at +%d px says `Uninitialized` - that is the target disk" % dy)
+                chosen = True
+                break
+        if not chosen:
+            raise SystemExit("no disk in the list reported `Uninitialized`")
+
+        log_step("  `Edit` menu -> `Erase...`")
+        await vm.click(*EDIT_MENU)
         await asyncio.sleep(2 * SETTLE_SCALE)
-        await vm.click(*DISK_UTILITY_ERASE)
+        await vm.click(*ERASE_MENU_ITEM)
         await asyncio.sleep(5 * SETTLE_SCALE)
 
         # = 3 - THE ERASE SHEET: clear the name, type one, confirm. ========================

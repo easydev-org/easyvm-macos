@@ -52,7 +52,7 @@ STEPS = pathlib.Path(__file__).resolve().parent
 
 import sys as _sys
 _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-from lib import walk  # noqa: E402
+from lib import walk, place  # noqa: E402
 
 # = THE BUDGETS ARE THE WALK'S OWN =====================================================
 #
@@ -63,7 +63,7 @@ from lib import walk  # noqa: E402
 BOOT_BUDGET = 20 * 60
 PAGE_BUDGET = 300
 INSTALL_BUDGET = 60 * 60
-DISK_GB = 64
+DISK_GB = 128  # BY INSTRUCTION, the same as every other leg
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
@@ -89,8 +89,28 @@ RECOVERY_DISK_UTILITY = (837, 514)
 RECOVERY_CONTINUE = (1142, 586)
 RECOVERY_REINSTALL = (837, 333)
 
-DISK_UTILITY_FIRST_DISK = (200, 112)
-DISK_UTILITY_ERASE = (1681, 57)
+# = THE WINDOW'S OWN CORNER IS THE ORIGIN, MEASURED ON THE FRAME THAT IS ON SCREEN =====
+#
+# MEASURED on this leg's first local run (2026-12-01T07:08) and on the walk's own frames, and THE
+# TWO DISAGREE about where everything in the window is:
+#
+#     the local run      corner (470,314)   `Erase` at (1270,318)  ->  offset (+800,  +4)
+#     the walk's frames  corner ( 60, 46)   `Erase` at me (816,565) ->  offset (+756, +519)
+#
+# so a fixed point names a different control on each, which is why the erase sheet never opened.
+# These offsets are what `place.at()` adds to the corner it FINDS in the current frame.
+# THE DISK LIST'S ROW OFFSETS FROM THE WINDOW CORNER, MEASURED full-screen (corner (483,41)):
+#   row 1  `Apple Inc. VirtIO Block Media`   at y 106  -> +65
+#   row 2  `Apple Inc. VirtIO Block Media`   at y 140  -> +99
+ROW_OFFSETS = (65, 99)
+
+# THE MENU PATH THAT REALLY OPENS THE ERASE SHEET. MEASURED: the toolbar icon did nothing five
+# times; `Edit -> Erase...` worked first try. Full-screen coordinates.
+EDIT_MENU = (198, 13)
+ERASE_MENU_ITEM = (200, 92)
+# THE DISK LIST'S FIRST ROW, likewise measured from the corner: (470,314) -> the highlighted
+# `disk2s1` row at about (470+40, 314+150).
+FIRST_DISK_OFFSET = (40, 150)
 
 ERASE_NAME_FIELD = (960, 415)
 ERASE_NAME = "Macintosh HD"
@@ -181,6 +201,28 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
     ]
 
 
+# = EVERY CLICK INSIDE A WINDOW IS COMPUTED FROM THE FRAME IT IS ABOUT TO LAND ON ========
+#
+# MEASURED on the first local run of this leg (2026-12-01T07:08): the erase sheet was never
+# opened, because `DISK_UTILITY_ERASE = (1711,56)` - the walk's own coordinate - is right only when
+# the window is where the walk's frames had it. This guest draws Disk Utility at (470,314) with its
+# `Erase` at (+800,+4) from the traffic-light corner, and the same page on another run had it at
+# (60,46) with `Erase` at (+756,+519). A FIXED POINT CANNOT BE RIGHT FOR BOTH.
+#
+# `place.at()` measures the green button in the frame on screen NOW and returns the offset from it,
+# so a click and the comparison that follows agree with each other by construction. When there is no
+# window (`place.at` returns None) the caller waits - it does not click into the desktop.
+async def click_in_window(vm, step, dx: int, dy: int, what: str) -> None:
+    """Click `(dx, dy)` from the window's traffic-light corner, measured in THIS frame."""
+    frame = await vm.screenshot()
+    point = await asyncio.to_thread(place.at, frame, dx, dy)
+    if point is None:
+        raise SystemExit("no window to click %r in - the green button was not found on this frame"
+                         % what)
+    step.note("%s at %r (window corner measured on this frame)" % (what, point))
+    await vm.click(*point)
+
+
 def diff_from(frame, name: str) -> float:
     """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle."""
     rect = {
@@ -253,10 +295,49 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "Disk Utility") as step:
             await walk.wait_for_page(step, vm, "diskutility",
                                      lambda f: diff_from(f, "diskutility"), work)
-        log_step("  read the first disk, then press `Erase`")
-        await vm.click(*DISK_UTILITY_FIRST_DISK)
+        # = FULL-SCREEN FIRST. MEASURED: windowed, this page has `Erase` at (+756,+519) from the
+        # window corner; full-screen it is at (1690,63). EVERY rectangle and click after this step
+        # is wrong unless the window is full-screen, which is why the walk does it before anything
+        # else and why its own step is called `make disk utility full screen`.
+        log_step("  full-screen it (the green traffic-light button)")
+        frame = await vm.screenshot()
+        corner = await asyncio.to_thread(place.window_origin, frame)
+        if corner is None:
+            raise SystemExit("Disk Utility's window is not on screen - no green button found")
+        await vm.click(corner[0] + 6, corner[1] + 6)   # the green button's own centre
+        await asyncio.sleep(6 * SETTLE_SCALE)
+
+        # = THE TWO DISKS. MEASURED: the first row is the sparse raw disk (`68.72 GB` here,
+        # `Uninitialized`, `disk0`); the second is OpenCore's boot.img (`268.4 MB`,
+        # `GUID Partition Map`, `disk1`). ONLY THE UNINITIALISED ONE IS THE INSTALL TARGET, and the
+        # walk tries each row until the detail line says so.
+        log_step("  pick the disk whose detail says `Uninitialized`")
+        chosen = False
+        for dy in ROW_OFFSETS:
+            frame = await vm.screenshot()
+            point = await asyncio.to_thread(place.at, frame, 40, dy)
+            if point is None:
+                raise SystemExit("the disk list is not on screen - no window corner found")
+            await vm.click(*point)
+            await asyncio.sleep(2 * SETTLE_SCALE)
+            frame = await vm.screenshot()
+            text = (await asyncio.to_thread(frame.read_text)).lower()
+            if "uninitialized" in text:
+                step.note("row at +%d px says `Uninitialized` - that is the target disk" % dy)
+                chosen = True
+                break
+            step.note("row at +%d px is not the uninitialised disk" % dy)
+        if not chosen:
+            raise SystemExit("no disk in the list reported `Uninitialized`")
+
+        # = ERASE IS REACHED THROUGH THE MENU, NOT THE TOOLBAR. MEASURED, five times: clicking the
+        # toolbar `Erase` icon and the `Partition` icon - both of which LOOK enabled - did nothing,
+        # while `Edit -> Erase...` opened the sheet on the first try. The toolbar icon sits at
+        # (1690,63) full-screen; this is the menu item.
+        log_step("  `Edit` menu -> `Erase...`")
+        await vm.click(*EDIT_MENU)
         await asyncio.sleep(2 * SETTLE_SCALE)
-        await vm.click(*DISK_UTILITY_ERASE)
+        await vm.click(*ERASE_MENU_ITEM)
         await asyncio.sleep(5 * SETTLE_SCALE)
 
         # = 3 - THE ERASE SHEET: clear the name, type one, confirm. ========================

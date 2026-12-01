@@ -72,7 +72,7 @@ jobs:
       client_image_tag: ${{ inputs.client_image_tag }}
       group: macos-15-install-python
       disks_repository: ${{ inputs.disks_repository }}
-      disk_gb: "64"
+      disk_gb: "128"
       user: vmuser
       password: admin1
       stages: |
