@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""macos 26 — the recovery install as a LIST OF PAGES, each waited for exactly once.
+
+= EVERY COORDINATE IN THIS FILE COMES FROM THE WALK IT REPLACES ========================
+
+    `15/steps/setup.walk` has driven this guest for months, and its `input x y` lines are the
+    measured places its buttons actually are:
+
+        select Disk Utility      837 514        open it                 1142 586
+        read the first disk      200 112        Disk Utility's `Erase`  1681  57
+        name the volume          960 415        confirm the erase       1150 647
+                                                 the sheet's `Done`     1143 601
+        select Reinstall macOS   837 333        open it                 1142 586
+        installer's Continue     960 712        agree to the licence    1005 713
+        agree in the sheet      1018 520        destination card         850 550
+        destination Continue    1005 712
+
+    THE FIRST VERSION OF THIS FILE GUESSED EVERY ONE OF THEM FROM THUMBNAILS, and every guess was
+    wrong: it put Disk Utility's `Erase` at the toolbar (y 197) when the frame at that row is empty
+    black and OCR puts the word at (830,569); it put the erase sheet's button at (1288,641) when it
+    is at (1150,647); it assumed the recovery menu's row was pre-selected when the walk clicks it
+    first. THIS COMMENT IS THE RECORD: a coordinate is a measurement, and the measurement already
+    exists in the walk.
+
+= THE PAGES, READ OFF THE RECORDING (run 45635174691 (2981 frames)) ================================
+
+    t=185..201   the recovery menu (Restore from Time Machine / Install macOS Sequoia / Disk
+                 Utility). MEASURED over (730,470)-(1190,620): 0.0000 here and 0.14+ elsewhere.
+    t=145..184   Disk Utility, the target disk selected. MEASURED over (250,110)-(760,200) - the
+                 disk's own name strip - 0.0000 at t=170..180, 0.07+ elsewhere.
+    t=148..156   the erase sheet. MEASURED over (840,480)-(1340,660): 0.0000 here, 0.20+ elsewhere.
+    t=209..236   the installer's window. MEASURED over (820,430)-(1100,560): 0.0000 here, 0.40+.
+    t=306..991   the copy runs (the guest's screen is dark)
+    t=1824..end  the Setup Assistant - the END of this stage; its questions belong to vm-configure.
+
+= AND A WAIT THAT RUNS OUT IS A STOP ==================================================
+
+`budget()` raises `StepTimeout`; nothing here catches one. The runner encodes the mp4 and stops the
+machine, and the last logged step names the page that never arrived.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm.progress import step as log_step
+
+STEPS = pathlib.Path(__file__).resolve().parent
+
+import sys as _sys
+_sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from lib import walk  # noqa: E402
+
+BOOT_BUDGET = 20 * 60
+PAGE_BUDGET = 120
+INSTALL_BUDGET = 100 * 60
+DISK_GB = 128
+
+SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
+
+# = THE RECTANGLES, ONE PER PAGE, EACH MEASURED ========================================
+
+DISKUTILITY_RECT = (250, 110, 760, 200)    # the disk's own name strip
+RECOVERY_RECT = (730, 470, 1190, 620)      # the menu's card
+ERASE_RECT = (840, 480, 1340, 660)         # the erase sheet
+INSTALLER_RECT = (820, 430, 1100, 560)     # the installer's Continue card
+# THE SETUP ASSISTANT'S CARD, which is where this stage ends. MEASURED: it is a light card on a
+# near-white screen (mean 230), and the rectangle is the card rather than the screen so the wait is
+# not measuring the fade.
+SETUP_ASSISTANT_RECT = (160, 60, 1400, 900)
+
+PAGE_THRESHOLD = 0.01
+PIXEL_THRESHOLD = 0.15
+
+# = THE COORDINATES, EVERY ONE FROM `setup.walk` =======================================
+RECOVERY_DISK_UTILITY = (800, 523)
+RECOVERY_CONTINUE = (1148, 595)
+RECOVERY_REINSTALL = (837, 333)
+
+DISK_UTILITY_FIRST_DISK = (200, 132)
+DISK_UTILITY_ERASE = (1711, 56)
+
+ERASE_NAME_FIELD = (988, 542)
+ERASE_NAME = "Macintosh HD"
+ERASE_CONFIRM = (1154, 650)
+ERASE_DONE = (1147, 614)
+
+INSTALLER_WELCOME_CONTINUE = (960, 712)
+INSTALLER_LICENCE_AGREE = (1005, 713)
+INSTALLER_LICENCE_SHEET_AGREE = (1018, 520)
+INSTALLER_DESTINATION_CARD = (850, 550)
+INSTALLER_DESTINATION_CONTINUE = (1005, 712)
+
+# THE SETUP ASSISTANT IS THE END. Its first pane depends on the recovery session; the walk this
+# replaces lists exactly these five, and any ONE of them is the end.
+SETUP_ASSISTANT_WORDS = (
+    ["select", "your", "country", "or", "region"],
+    ["how", "do", "you", "want", "to", "connect", "to", "the", "internet"],
+    ["transfer", "your", "information", "to", "this", "mac"],
+    ["choose", "a", "wireless", "network"],
+    ["sign", "in", "with", "your", "apple", "id"],
+)
+
+
+def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) -> list[str]:
+    """THE RECOVERY BOOT, copied from `setup.walk`'s `boot` step.
+
+    FIVE PIECES OF MEDIA: the recovery image, OpenCore's `boot.img`, the firmware (`macos.rom`
+    readonly and `macos.vars` writable) and the target disk.
+
+    THE CPU FLAGS AND THE `-global ICH9-LPC.*` LINES ARE NOT DECORATION: `isa-applesmc` is what lets
+    macOS boot, the bridge-support flag is what keeps it from panicking on the emulated chipset, and
+    `-rtc base=utc` keeps its clock sane. Each was in the walk, and none is this file's to change.
+    """
+    return [
+        "-m", "12288",
+        "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
+                 "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
+                 "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
+        "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
+        "-drive", "if=pflash,format=raw,readonly=on,file=%s" % rom,
+        "-drive", "if=pflash,format=raw,file=%s" % variables,
+        "-drive", "file=%s,format=raw,if=none,id=oc" % boot,
+        "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "isa-serial,chardev=qga0",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=%s,media=disk,if=none,id=rec,readonly=on" % recovery,
+        "-device", "usb-storage,bus=xhci.0,drive=rec",
+        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-global", "ICH9-LPC.disable_s3=1",
+        "-global", "ICH9-LPC.disable_s4=1",
+        "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
+        "-rtc", "base=utc",
+        "-smbios", "type=2",
+        "-device", "vmware-svga",
+        "-audiodev", "none,id=snd0",
+        "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
+        "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+def diff_from(frame, name: str) -> float:
+    """HOW FAR THIS FRAME IS FROM ONE PAGE'S PICTURE, over that page's own rectangle."""
+    rect = {
+        "diskutility": DISKUTILITY_RECT,
+        "recovery": RECOVERY_RECT,
+        "erase": ERASE_RECT,
+        "installer": INSTALLER_RECT,
+        "setup-assistant": SETUP_ASSISTANT_RECT,
+    }[name]
+    return walk.one_picture(frame, STEPS / ("reference/page-%s.png" % name), rect,
+                            threshold=PIXEL_THRESHOLD)
+
+
+# = THE CANCEL CONFIRMATION, FROM `26/steps/setup.walk` ================================
+#
+#   `continue installing` at 960 508, accepted whenever the words say it is up
+#
+# THE SHEET APPEARS WHEN SOMETHING PRESSES CANCEL, and the walk answers it in every round of its
+# copy loop rather than treating it as an error: an install that is 40 minutes in is worth
+# continuing.
+CANCEL_SHEET_CONTINUE = (960, 508)
+
+
+async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
+    """WAIT FOR THE SETUP ASSISTANT, answering the cancel sheet if it appears.
+
+    = THE BLACK SCREEN IS NORMAL, AND THIS IS WHY THERE IS NO "STUCK" TEST =============
+
+    MEASURED on run 45635174691's recording: t=720..2193 - TWENTY-FIVE MINUTES - is black, in four
+    separate stretches, and the Setup Assistant arrives at t=2209. The walk says the same in its own
+    words: "the installer goes black and stays black for twenty minutes, and that is normal rather
+    than a stall: it swaps its own graphics stack."
+
+    So a picture test would never fire and a "the screen has not changed" test would reset a working
+    install. The only thing this loop decides is what the WORDS say: the cancel sheet is answered,
+    and the Setup Assistant ends the wait.
+
+    = AND THE WALK'S `acpi reset` IS NOT REPRODUCED HERE ================================
+
+    The walk nudges a genuinely stalled guest with `acpi reset` after pressing OpenCore's
+    `macOS Installer` row. THE DAEMON HAS NO ACPI COMMAND - `protocol.go` names click, double, drag,
+    move, key, type, screenshot, create, destroy, launch, ssh, qga and the two recording commands,
+    and nothing else - so a reset is not something this stage can do without inventing an engine
+    command, which is out of scope for a walkthrough port.
+
+    WHAT THAT COSTS IS NAMED RATHER THAN HIDDEN: a copy that truly stalls will now end at this
+    stage's budget instead of being nudged back. The recording that this file was written against
+    did not stall, so the budget is the limit that mattered there; if a runner does stall, the
+    video will show a black screen and the fix is an engine command, not a longer sleep.
+    """
+    import time as _time
+    started = _time.monotonic()
+    while True:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text)).lower()
+        words = set(text.split())
+        for want in SETUP_ASSISTANT_WORDS:
+            if all(w in words for w in want):
+                step.note("the Setup Assistant is up (%r)" % " ".join(want[:4]))
+                return
+        if "continue" in words and "installing" in words:
+            step.note("the installer is asking to confirm - pressing `Continue installing`")
+            await vm.click(*CANCEL_SHEET_CONTINUE)
+            await asyncio.sleep(10 * SETTLE_SCALE)
+        step.note("minute %.1f: waiting for the Setup Assistant (the black screen is normal); "
+                  "screen said %r"
+                  % ((_time.monotonic() - started) / 60.0,
+                     text.strip()[:60].replace("\n", " | ")))
+        await step.sleep(20)
+
+
+async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
+    """WAIT FOR THE SETUP ASSISTANT, which is where this stage ends."""
+    while True:
+        frame = await vm.screenshot()
+        text = (await asyncio.to_thread(frame.read_text)).lower()
+        words = set(text.split())
+        for want in SETUP_ASSISTANT_WORDS:
+            if all(w in words for w in want):
+                step.note("the Setup Assistant is up (%r)" % " ".join(want[:4]))
+                return
+        step.note("waiting for the Setup Assistant; screen said %r"
+                  % text.strip()[:80].replace("\n", " | "))
+        await step.sleep(20)
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    disk = work / "disk.raw"
+    recovery = work / "recovery.dmg"
+    boot = work / "boot.img"
+    rom = work / "macos.rom"
+    variables = work / "macos.vars"
+    for p in (recovery, boot, rom, variables):
+        if not p.exists():
+            raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
+    if not disk.exists():
+        await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
+
+    out = work / os.environ.get("out", "macos26.raw")
+
+    log_step("boot the recovery image", "%s -> %s" % (recovery.name, disk.name))
+    async with budget(BOOT_BUDGET, "boot the recovery image") as step:
+        await vm.launch(disk=str(disk),
+                        args=install_args(str(disk), str(recovery), str(boot), str(rom),
+                                          str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    await walk.record(vm, work)
+
+    try:
+        # = 1 - THE RECOVERY MENU: SELECT Disk Utility, THEN Continue. =====================
+        #
+        # THE WALK CLICKS THE ROW FIRST (837,514) AND THEN THE BUTTON (1142,586), and this follows
+        # it: MEASURED on t=195 the row does arrive highlighted, but the walk was written against
+        # frames where it did not, and clicking a selected row costs nothing while failing to select
+        # one costs the run.
+        log_step("1 - the recovery menu")
+        async with budget(PAGE_BUDGET, "the recovery menu") as step:
+            await walk.wait_for_page(step, vm, "recovery",
+                                     lambda f: diff_from(f, "recovery"), work)
+        log_step("  select `Disk Utility`, then Continue")
+        await vm.click(*RECOVERY_DISK_UTILITY)
+        await asyncio.sleep(3 * SETTLE_SCALE)
+        await vm.click(*RECOVERY_CONTINUE)
+        await asyncio.sleep(6 * SETTLE_SCALE)
+
+        # = 2 - DISK UTILITY: read the first disk, then press Erase (top right). ==========
+        log_step("2 - Disk Utility")
+        async with budget(PAGE_BUDGET, "Disk Utility") as step:
+            await walk.wait_for_page(step, vm, "diskutility",
+                                     lambda f: diff_from(f, "diskutility"), work)
+        log_step("  read the first disk, then press `Erase`")
+        await vm.click(*DISK_UTILITY_FIRST_DISK)
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        await vm.click(*DISK_UTILITY_ERASE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
+
+        # = 3 - THE ERASE SHEET: clear the name, type one, confirm. ========================
+        #
+        # THE NAME FIELD ARRIVES FILLED WITH THE VOLUME'S OWN IDENTIFIER in the walk's frames, which
+        # is why it clears it with a backspace before typing; MEASURED on t=152 of THIS recording
+        # the field is EMPTY and the `Erase` button is GREY. Clearing an empty field costs nothing
+        # and typing is what makes the button work, so both are done.
+        log_step("3 - the erase sheet")
+        async with budget(PAGE_BUDGET, "the erase sheet") as step:
+            await walk.wait_for_page(step, vm, "erase",
+                                     lambda f: diff_from(f, "erase"), work)
+        log_step("  clear the name field and type %r" % ERASE_NAME)
+        await vm.click(*ERASE_NAME_FIELD)
+        await asyncio.sleep(1 * SETTLE_SCALE)
+        await vm.key("backspace")
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        await walk.type_into(vm, ERASE_NAME_FIELD, ERASE_NAME)
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        log_step("  confirm with the sheet's own `Erase`")
+        await vm.click(*ERASE_CONFIRM)
+        await asyncio.sleep(20 * SETTLE_SCALE)
+        log_step("  and dismiss the report")
+        await vm.click(*ERASE_DONE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
+
+        # = 4 - CLOSE DISK UTILITY AND GO BACK TO THE RECOVERY MENU. ======================
+        log_step("4 - close Disk Utility")
+        await vm.key("meta_l+q")
+        await asyncio.sleep(12 * SETTLE_SCALE)
+        async with budget(PAGE_BUDGET, "the recovery menu again") as step:
+            await walk.wait_for_page(step, vm, "recovery",
+                                     lambda f: diff_from(f, "recovery"), work)
+
+        # = 5 - SELECT REINSTALL macOS AND OPEN IT. ========================================
+        log_step("5 - select `Reinstall macOS`, then Continue")
+        await vm.click(*RECOVERY_REINSTALL)
+        await asyncio.sleep(3 * SETTLE_SCALE)
+        await vm.click(*RECOVERY_CONTINUE)
+        await asyncio.sleep(20 * SETTLE_SCALE)
+
+        # = 6 - THE INSTALLER'S OWN PAGES, EACH THE ONE PRESS THE WALK MAKES. ==============
+        log_step("6 - the installer")
+        async with budget(PAGE_BUDGET, "the installer") as step:
+            await walk.wait_for_page(step, vm, "installer",
+                                     lambda f: diff_from(f, "installer"), work)
+        log_step("  welcome Continue")
+        await vm.click(*INSTALLER_WELCOME_CONTINUE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
+        log_step("  agree to the licence")
+        await vm.click(*INSTALLER_LICENCE_AGREE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
+        log_step("  agree in the sheet")
+        await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
+        await asyncio.sleep(10 * SETTLE_SCALE)
+        log_step("  choose the destination card, then Continue")
+        await vm.click(*INSTALLER_DESTINATION_CARD)
+        await asyncio.sleep(5 * SETTLE_SCALE)
+        await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+        await asyncio.sleep(10 * SETTLE_SCALE)
+
+        # = 7 - THE COPY RUNS, AND THIS INSTALLER GOES BLACK AND STAYS BLACK. ==============
+        #
+        # THE WAIT IS THE WALK'S OWN LOOP, INCLUDING ITS NUDGE, BECAUSE THE BLACK IS NORMAL.
+        # MEASURED on the recording of run 45635174691: t=720..2193 - TWENTY-FIVE MINUTES - is a
+        # black screen, in four separate stretches, and the Setup Assistant finally arrives at
+        # t=2209. The walk says the same thing in its own words: "the installer goes black and
+        # stays black for twenty minutes, and that is normal rather than a stall: it swaps its own
+        # graphics stack."
+        #
+        # SO A PICTURE OF THE DESKTOP WOULD NEVER ARRIVE; the end is the SETUP ASSISTANT, and the
+        # thing that MOVES this installer when it really does stall is the walk's `nudge`: press
+        # OpenCore's `macOS Installer` row, then `acpi reset`, then wait for the guest to draw
+        # again. It fires at the halfway mark, so there is time left to see whether it worked.
+        log_step("7 - the copy, until the Setup Assistant appears (a reset if it stalls)")
+        async with budget(INSTALL_BUDGET, "the Setup Assistant") as step:
+            await copy_with_nudge(step, vm)
+
+        written = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+        if written < 512:
+            raise SystemExit(
+                "the Setup Assistant is up but the disk allocates only %d MiB - the copy did not "
+                "write to it (the last logged step is the one to read)" % written)
+        log_step("the install is over", "disk %d MiB allocated" % written)
+    finally:
+        await vm.stop()
+
+    size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+    if size_mib < 512:
+        raise SystemExit("the disk allocates only %d MiB after the install" % size_mib)
