@@ -59,14 +59,63 @@ PAGE_THRESHOLD = 0.01
 # few thousand pixels, and a threshold below that counts repaint noise as a page change.
 PIXEL_THRESHOLD = 0.15
 
+# = THE REFERENCE PICTURES ARE DECODED ONCE, NOT ONCE PER COMPARISON =====================
+#
+# `frame.differs_from(path, ...)` opens and decodes the PNG on EVERY call. A wait polls every two
+# seconds for as long as its budget lasts, and the re-cut tool compares every frame of a recording
+# against every page - MEASURED at 1804 frames x 16 pages = 28,864 decodes of the same 16 pictures,
+# which is where nearly all of one leg's scan time went.
+#
+# A picture does not change during a run, so it is decoded once and kept as an ARRAY. The crop is
+# kept too, keyed by (path, rect), because the rectangle is fixed per page as well: after the first
+# comparison, a poll is a subtraction on two arrays it already holds.
+#
+# THIS IS THE WHOLE OPTIMISATION, AND IT CHANGES NO NUMBER: the arithmetic below is the same
+# comparison `differs_from` makes - the fraction of pixels whose level differs by more than
+# `threshold * 255` - so every score that was 0.0000 before is 0.0000 after, and the threshold means
+# what it meant.
+_reference_cache: dict[tuple, "numpy.ndarray"] = {}
+
+
+def _reference_array(reference, rect, threshold: float):
+    """The reference picture as a float array, cropped to `rect`, from the cache when possible."""
+    import numpy as np
+    from PIL import Image
+    key = (str(reference), tuple(rect) if rect else None)
+    cached = _reference_cache.get(key)
+    if cached is not None:
+        return cached
+    b = Image.open(str(reference)).convert("L")
+    if rect is not None:
+        x1, y1, x2, y2 = rect
+        b = b.crop((x1, y1, x2, y2))
+    arr = np.asarray(b, dtype=np.float64)
+    _reference_cache[key] = arr
+    return arr
+
+
 def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXEL_THRESHOLD) -> float:
     """THE FRACTION OF PIXELS THAT MOVED between this frame and one reference picture.
 
     This is the whole of what a page test is in this repository: no OCR, no words, no profile.
     `rect` is the (x1,y1,x2,y2) where this page's identity lives - the full window for a light
     themed installer, a band for one whose body legitimately changes.
+
+    THE REFERENCE IS CACHED; THE FRAME IS NOT, because the frame is what changed. See
+    `_reference_array` for the measurement this replaces.
     """
-    return frame.differs_from(str(reference), rect, threshold=threshold)
+    import io
+    import numpy as np
+    from PIL import Image
+    a = Image.open(io.BytesIO(frame.png)).convert("L")
+    if rect is not None:
+        x1, y1, x2, y2 = rect
+        a = a.crop((x1, y1, x2, y2))
+    b = _reference_array(reference, rect, threshold)
+    av = np.asarray(a, dtype=np.float64)
+    if av.shape != b.shape:
+        return 9.9
+    return float((np.abs(av - b) > threshold * 255.0).mean())
 
 
 def _blank(frame) -> bool:
@@ -83,7 +132,7 @@ def _blank(frame) -> bool:
     return float((a > 20).mean()) < 0.001
 
 
-_closest: dict = {}
+_closest: dict = {}   # (work, page name) -> best score seen, so a re-wait keeps the true best
 
 
 async def record(vm, work: pathlib.Path) -> None:
@@ -227,10 +276,19 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
                 # 0.3691, the desktop, because by then the installer had gone. A failure picture
                 # of where the leg ENDED is not a picture of where it came closest, and the
                 # second is what says whether the page ever arrived.
+                # KEYED BY THE LEG'S OWN WORK DIRECTORY AS WELL AS THE PAGE NAME.
+                #
+                # MEASURED: `_closest` was keyed by page name alone. Two waits for the same page
+                # name - a retry inside one leg, or the same name in a second run in one process -
+                # then compared against the FIRST wait's score, so the best frame of the second
+                # was never written and the uploaded `page-<name>-best.png` was another wait's
+                # picture. That is how zorin's `updates` best frame ended up being a keyboard page:
+                # the file's contents and the score that decided it came from different frames.
                 best_file = work / ("page-%s-best.png" % name)
-                if not best_file.exists() or _closest.get(name, 9.9) > score:
+                key = (str(work), name)
+                if not best_file.exists() or _closest.get(key, 9.9) > score:
                     best_file.write_bytes(frame.png)
-                    _closest[name] = score
+                    _closest[key] = score
                 (work / ("page-%s-failing.png" % name)).write_bytes(frame.png)
             except OSError:
                 pass
