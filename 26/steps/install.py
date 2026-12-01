@@ -121,18 +121,30 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
                  "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
                  "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
         "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
-        "-drive", "if=pflash,format=raw,readonly=on,file=%s" % rom,
-        "-drive", "if=pflash,format=raw,file=%s" % variables,
-        "-drive", "file=%s,format=raw,if=none,id=oc" % boot,
+        # THE PATH IS RELATIVE, AND THAT IS THE FIX FOR "Could not open .../macos.rom" ====
+        #
+        # MEASURED on run 46582639934: qemu was told
+        #     -drive if=pflash,...,file=/__w/easyvm-macos/easyvm-macos/macos.rom
+        # and answered `Could not open ... No such file or directory`, because the daemon runs qemu
+        # in ITS OWN work directory (/work) while the script's `work` is the runner's
+        # $GITHUB_WORKSPACE. `remote_path` translates a path only when the argument STARTS with
+        # `file=`; an `if=pflash,...,file=<abs>` value is missed entirely.
+        #
+        # The Linux legs never hit this because their pflash values are ALREADY relative
+        # (`file=OVMF_VARS.fd`), and the daemon opens them against /work. These are named the same
+        # way for the same reason.
+        "-drive", "if=pflash,format=raw,readonly=on,file=macos.rom",
+        "-drive", "if=pflash,format=raw,file=macos.vars",
+        "-drive", "file=boot.img,format=raw,if=none,id=oc",
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
         "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
         "-device", "isa-serial,chardev=qga0",
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        "-drive", "file=%s,media=disk,if=none,id=rec,readonly=on" % recovery,
+        "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
         "-device", "usb-storage,bus=xhci.0,drive=rec",
-        "-drive", "file=%s,if=none,format=raw,id=target" % disk,
+        "-drive", "file=disk.raw,if=none,format=raw,id=target",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
