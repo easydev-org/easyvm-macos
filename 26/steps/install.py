@@ -108,7 +108,14 @@ DISKUTILITY_RECT = (20, 95, 260, 130)
 # THE RECOVERY MENU'S CARD. MEASURED on the frame this cluster drew: (719,178)-(1200,620), lit 0.253.
 RECOVERY_RECT = (719, 178, 1200, 620)      # the menu's card
 # THE ERASE SHEET'S DIALOG. MEASURED on the frame this cluster drew: lit 0.216 over this box.
-ERASE_RECT = (720, 440, 1200, 680)         # the erase sheet
+# = THE ERASE SHEET'S OWN BOX, MEASURED ON THIS LEG'S FRAME ==========================
+#
+# MEASURED on run 46687281041's `page-erase-failing.png`: the sheet spans (715,418)-(1200,678),
+# against 15's (720,440)-(1200,680). TWENTY-TWO PIXELS HIGHER, and its title is longer -
+# `Erase "Apple Inc. VirtIO Block Media"?` rather than 15's shorter line - so the whole box sits up.
+# 15's rectangle was missing the top of this one: MEASURED, the same frame scores 0.2242 against
+# `page-erase.png` with 15's box.
+ERASE_RECT = (715, 418, 1200, 678)
 # = THE TWO ROWS, MEASURED ON THIS LEG'S OWN FRAME ===================================
 #
 # 15's are (65, 99) and they are wrong here by ten pixels. MEASURED on run 46683540258's frame
@@ -141,7 +148,10 @@ RECOVERY_REINSTALL = (837, 333)
 DISK_UTILITY_FIRST_DISK = (200, 132)
 DISK_UTILITY_ERASE = (1711, 56)
 
-ERASE_NAME_FIELD = (988, 542)
+# THE NAME FIELD, MEASURED on the same frame: the text `Untitled` starts at x=860, y=543.
+# 15's 988 is 128 px to the RIGHT - it lands on the middle of the field's text on 15's wider sheet and
+# past its start here.
+ERASE_NAME_FIELD = (860, 543)
 ERASE_NAME = "Macintosh HD"
 ERASE_CONFIRM = (1154, 650)
 ERASE_DONE = (1147, 614)
