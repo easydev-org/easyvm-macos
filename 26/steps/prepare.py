@@ -1,33 +1,37 @@
 #!/usr/bin/env python3
-"""macos 26 — PREPARE: take the recovery image and the three firmware files out of their tars.
+"""macos 26 — PREPARE: four files, four tags, and no tar anywhere.
 
-= WHAT THIS REPLACES, AND WHY IT IS THE SAME PROBLEM THE LINUX LEGS HAD ==================
+= A TAG IS ONE FILE ====================================================================
 
-    The tags this family has today hold tar archives:
+    macos-recovery-tahoe          recovery.dmg
+    macos-firmware-26-boot          boot.img
+    macos-firmware-26-rom           macos.rom
+    macos-firmware-26-vars          macos.vars   (published from `macos.vars.template`)
 
-        "assets": ["macos-recovery-tahoe:recovery.dmg.tar", "macos-firmware-26:macos-firmware.tar"]
+That is the whole stage: pull the four, hand them to the leg, publish them back under the same tags
+so it can be run again from its own output.
 
-    and every consumer has had to `tar -xf` past them. A TAG IS THE FILE NOW.
+= IT USED TO BE TWO TARS ===============================================================
 
-= AND THIS MEDIUM IS NOT ONE ARCHIVE, IT IS TWO, ONE OF WHICH HOLDS THREE FILES =========
+    `macos-recovery-tahoe.tar`    one image inside a wrapper
+    `macos-firmware-26.tar`         THREE files inside one wrapper
 
-    `macos-firmware-26` is a tar of `boot.img`, `macos.rom` and `macos.vars` - three files that the
-    guest boots through separately. `stage-python.yml` pulls ONE FILE PER TAG, so they are published
-    as three tags:
+A tar for a single image is a second format for the same bytes, and the rule for this repository is
+that one tag holds one file - the same rule the Windows media follow (`iso-windows-11`, not
+`iso-windows-11.tar`). The three-file firmware was the one place a wrapper bought something: it kept
+`boot.img`, `macos.rom` and `macos.vars` at the SAME RELEASE. That is kept by the workflow naming all
+three with one `matrix.release`, and by this stage pulling all four CONCURRENTLY from one release.
 
-        macos-firmware-26-boot   boot.img
-        macos-firmware-26-rom    macos.rom
-        macos-firmware-26-vars   macos.vars
+= `macos.vars` IS NAMED `.template` WHERE IT IS PUBLISHED ==============================
 
-    THE OLD TAGS ARE LEFT IN PLACE. This stage reads them and writes the new ones; it does not
-    delete tags, because a publish is not a place to decide that nothing else uses a name.
+    qemu WRITES to the vars file it is given, so the artifact must carry the untouched template and
+    each guest needs its own copy. Published as `...-vars`, written locally as `macos.vars`, and the
+    rename is the only thing the tar ever did that still has to happen.
 
 = THE RECOVERY IMAGE HAS NO PIN ========================================================
 
-    Its catalogue row is a `resolve:` entry (see `.github/workflows/artifacts-publish.yml`), so
-    there is no sha256 to check. What is checked is that the archive holds exactly one file and that
-    it is not itself an archive of several - the failure that would otherwise reach the guest as a
-    tar and fail its firmware.
+    Its catalogue row is a `resolve:` entry (see `.github/workflows/artifacts-publish.yml`), so there
+    is no sha256 to check. What is checked is that the file arrives at the size the catalogue states.
 """
 
 from __future__ import annotations
@@ -35,9 +39,8 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
-import tarfile
 
-from easyvm.assets import push_many
+from easyvm.assets import pull_many, push_many
 from easyvm.oci import Registry
 from easyvm.progress import human_bytes, step as log_step
 
@@ -45,15 +48,6 @@ RECOVERY_TAG = "macos-recovery-tahoe"
 RECOVERY_FILE = "recovery.dmg"
 
 FIRMWARE_TAG = "macos-firmware-26"
-# each: (filename inside the tar, the tag it is published under, the name the script asks for)
-# = THE THIRD FILE IS NAMED `macos.vars.template` INSIDE THE ARCHIVE =====================
-#
-# MEASURED on run 46580730769: the prepare stage wrote boot.img and macos.rom and then stopped with
-#     macos-firmware.tar is missing macos.vars
-# because the archive holds `macos.vars.template`, not `macos.vars`. `scripts/build-firmware.py`
-# says why in its own words: "the vars file is named `.template` because qemu WRITES to it and each
-# guest needs its own copy". So the row is (name inside the tar, tag, name the script asks for) and
-# the first two need not match the third.
 FIRMWARE_FILES = (
     ("boot.img", "macos-firmware-26-boot", "boot.img"),
     ("macos.rom", "macos-firmware-26-rom", "macos.rom"),
@@ -61,81 +55,45 @@ FIRMWARE_FILES = (
 )
 
 
-def extract_one(raw: pathlib.Path, dest: pathlib.Path) -> None:
-    """`dest` <- the single file inside `raw`, or `raw` itself when it is already a file."""
-    if not tarfile.is_tarfile(raw):
-        raw.replace(dest)
-        log_step("  %s was already a FILE" % dest.name)
-        return
-    with tarfile.open(raw) as tf:
-        members = [m for m in tf.getmembers() if m.isfile()]
-        if len(members) != 1:
-            raise SystemExit("%s holds %d files, not one - refusing to guess" % (raw.name, len(members)))
-        m = members[0]
-        log_step("  unpacking %s" % m.name, human_bytes(m.size))
-        with tf.extractfile(m) as src, open(dest, "wb") as dst:
-            while True:
-                chunk = src.read(1 << 20)
-                if not chunk:
-                    break
-                dst.write(chunk)
-    raw.unlink(missing_ok=True)
-
-
-def extract_named(raw: pathlib.Path, wanted: dict[str, pathlib.Path]) -> None:
-    """Write each of `wanted` out of the tar `raw`, by its name inside the archive.
-
-    THE FIRMWARE ARCHIVE HOLDS THREE FILES AND THIS IS WHERE THEY ARE SEPARATED. A missing member
-    is an error rather than a skip: a guest booted without `macos.vars` is not this leg.
-    """
-    if not tarfile.is_tarfile(raw):
-        raise SystemExit("%s is not the firmware archive (expected a tar of %s)"
-                         % (raw.name, ", ".join(wanted)))
-    found = set()
-    with tarfile.open(raw) as tf:
-        for m in tf.getmembers():
-            if not m.isfile():
-                continue
-            base = os.path.basename(m.name)
-            target = wanted.get(base)
-            if target is None:
-                continue
-            log_step("  %s -> %s" % (base, target.name), human_bytes(m.size))
-            with tf.extractfile(m) as src, open(target, "wb") as dst:
-                while True:
-                    chunk = src.read(1 << 20)
-                    if not chunk:
-                        break
-                    dst.write(chunk)
-            found.add(base)
-    missing = sorted(set(wanted) - found)
-    if missing:
-        raise SystemExit("%s is missing %s" % (raw.name, ", ".join(missing)))
-
-
 async def prepare(work: pathlib.Path) -> None:
     work = pathlib.Path(work)
     repo = os.environ.get("EASYVM_PUBLISH_REPOSITORY", "easydev-org/easyvm-macos")
-    # SEE THE WINDOWS LEGS: the default 120 s read timeout fires on a large layer. These are
-    # smaller (847 MiB recovery, 258 MiB firmware) but the same reason applies, and a prepare that
-    # dies on a slow read costs a whole leg.
+    # THE READ TIMEOUT IS 600 s, NOT THE 120 s DEFAULT. MEASURED on the Windows legs: a registry that
+    # opens a 7.4 GiB layer and then streams it slowly trips a per-read timeout that is far shorter
+    # than the transfer. These files are smaller (a 916 MiB image and a 250 MiB firmware set) but the
+    # same reason applies, and a prepare that dies on a slow read costs a whole leg.
     registry = Registry("ghcr.io", repo, token=os.environ.get("GITHUB_TOKEN", ""), timeout=600.0)
 
-    log_step("recovery image", RECOVERY_TAG)
-    raw = work / "recovery.dmg.tag"
-    await asyncio.to_thread(registry.pull, RECOVERY_TAG, raw)
-    recovery = work / RECOVERY_FILE
-    await asyncio.to_thread(extract_one, raw, recovery)
+    # = ONE TAG, ONE FILE, FOUR PULLS, ALL AT ONCE ====================================
+    #
+    # There is no tar in this stage any more. Each file arrives from its own tag:
+    #
+    #     macos-recovery-<release>       -> recovery.dmg
+    #     macos-firmware-<release>-boot  -> boot.img
+    #     macos-firmware-<release>-rom   -> macos.rom
+    #     macos-firmware-<release>-vars  -> macos.vars   (published as `macos.vars.template`)
+    #
+    # THE `.template` NAME IS THE PUBLISHED ONE AND `macos.vars` IS THE LOCAL ONE, because qemu
+    # WRITES to the file it is given: the artifact must carry the untouched template and this stage
+    # must hand qemu a copy it is allowed to modify. That rename is the only thing the tar ever did
+    # that still has to happen.
+    wanted = {
+        RECOVERY_FILE: RECOVERY_TAG,
+        "boot.img": FIRMWARE_TAG + "-boot",
+        "macos.rom": FIRMWARE_TAG + "-rom",
+        "macos.vars": FIRMWARE_TAG + "-vars",
+    }
+    log_step("pull %d file(s), one per tag" % len(wanted))
+    paths = await pull_many(registry, wanted, work)
+    for name, p in paths.items():
+        log_step("  %s" % name, human_bytes(p.stat().st_size))
 
-    log_step("firmware", FIRMWARE_TAG)
-    raw = work / "macos-firmware.tar"
-    await asyncio.to_thread(registry.pull, FIRMWARE_TAG, raw)
-    wanted = {name: work / out for name, _tag, out in FIRMWARE_FILES}
-    await asyncio.to_thread(extract_named, raw, wanted)
-    raw.unlink(missing_ok=True)
-
-    pushes = [(RECOVERY_TAG, recovery)]
-    pushes += [(tag, work / out) for _name, tag, out in FIRMWARE_FILES]
+    # AND THEY ARE PUBLISHED BACK UNDER THE SAME TAGS, so this stage can be run again from its own
+    # output - the contract the install legs read.
+    pushes = [(RECOVERY_TAG, paths[RECOVERY_FILE]),
+              (FIRMWARE_TAG + "-boot", paths["boot.img"]),
+              (FIRMWARE_TAG + "-rom", paths["macos.rom"]),
+              (FIRMWARE_TAG + "-vars", paths["macos.vars"])]
     log_step("publish %d file(s)" % len(pushes))
     digests = await push_many(registry, pushes)
     for tag, digest in digests.items():

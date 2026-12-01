@@ -237,21 +237,22 @@ jobs:
             "${{ matrix.tag }}" "$RUNNER_TEMP/recovery/${{ matrix.tag }}"
           ls -l "$RUNNER_TEMP/recovery/${{ matrix.tag }}"
 
-      - name: pack it into the tar a leg unpacks
-        # THE CONSUMER PULLS ONE TAR AND UNPACKS IT, and every asset this build publishes is one.
-        # A bare `.dmg` would arrive and the leg's `tar -xf` would fail on it - MEASURED on
-        # macos-setup, run 45145781719: `tar: This does not look like a tar archive`.
+      - name: it is already the one file this tag holds
+        # = A TAG IS ONE FILE, SO THE .dmg GOES UP AS ITSELF =============================
+        #
+        # This used to wrap the image in `<tag>.tar` because a consumer expected a tar - MEASURED on
+        # macos-setup run 45145781719, `tar: This does not look like a tar archive`. The consumer is
+        # fixed (`prepare.py` now pulls the tag straight to the file it wants), so the tar is gone
+        # and the tag holds the image.
         run: |
           set -eu
           cd "$RUNNER_TEMP/recovery"
-          tar -cf "${{ matrix.tag }}.tar" "${{ matrix.tag }}"
-          rm -f "${{ matrix.tag }}"
-          ls -l "${{ matrix.tag }}.tar"
+          ls -l "${{ matrix.tag }}"
 
       - name: push it here
         uses: easydev-org/easyactions/oci-push@main
         with:
-          path: ${{ runner.temp }}/recovery/${{ matrix.tag }}.tar
+          path: ${{ runner.temp }}/recovery/${{ matrix.tag }}
           tag: ${{ matrix.tag }}
           repository: ${{ inputs.disks_repository || github.repository }}
           token: ${{ github.token }}
@@ -411,34 +412,59 @@ jobs:
           fi
           ls -l "$GITHUB_WORKSPACE/work/out"
 
-      - name: pack the three files into one artifact
-        # ONE TAG, ONE BLOB. The registry stores a layer per tag, so three separate tags would be
-        # three pulls on every macOS stage and three chances to be out of step with each other - a
-        # boot.img from release 15 and a macos.rom from 26 is a guest that cannot boot.
+      - name: one tag per FILE, because a tag is a file
+        # = A TAG IS ONE FILE. NO TAR ANYWHERE ==========================================
+        #
+        # These three used to be packed into ONE `macos-firmware-<release>.tar` and unpacked by
+        # `prepare.py`. The rule for this organisation is that one tag holds one file - the same rule
+        # the Windows media follow (`iso-windows-11`, not `iso-windows-11.tar`) - and a tar is a
+        # second format for the same bytes.
+        #
+        # THE OLD COMMENT ARGUED THE OTHER WAY AND IT IS ANSWERED HERE RATHER THAN DELETED: "three
+        # tags would be three pulls on every macOS stage, and three chances to be out of step - a
+        # boot.img from release 15 with a macos.rom from 26 is a guest that cannot boot."
+        #
+        # Three pulls, yes, and they are concurrent (`pull_many` gathers them), so the cost is the
+        # slowest rather than the sum. The out-of-step risk is real but it is handled where it can
+        # be SEEN: `prepare.py` writes all three from one release's tags and the workflow names all
+        # three with the same `${{ matrix.release }}`, so a mixed set can only come from a hand-edit
+        # - and a hand-edit that names release 15's rom beside release 26's boot.img is a mistake the
+        # leg should not have to survive silently anyway.
+        #
+        # `macos.vars.template` KEEPS ITS NAME: qemu WRITES to `macos.vars`, so the artifact must
+        # carry the untouched template and never a copy a previous run left behind. It is published
+        # as `macos-firmware-<release>-vars` and `prepare.py` renames it on the way out.
         run: |
           set -eu
           cd "$GITHUB_WORKSPACE/work/out"
-          # `macos.vars.template` IS THE NAME IN THE TAR, and the engine copies it to `macos.vars`
-          # per guest: qemu WRITES to that file, so the artifact must carry the untouched template
-          # and never the copy a previous run left behind.
-          tar -cf "$GITHUB_WORKSPACE/work/macos-firmware.tar" \
-            boot.img macos.rom macos.vars.template
-          ls -l "$GITHUB_WORKSPACE/work/macos-firmware.tar"
+          for src in boot.img macos.rom macos.vars.template; do
+            echo "=== $src ($(stat -c %s "$src") bytes)"
+          done
+        shell: bash
 
-      - name: push macos-firmware
-        # ONE TAG PER RELEASE, HOLDING ONE TAR WITH THE THREE FILES.
-        #
-        # THREE TAGS WOULD BE THREE PULLS on every macOS stage, and three chances to be out of step
-        # with each other - a boot.img from release 15 with a macos.rom from 26 is a guest that
-        # cannot boot, and nothing would report it until OVMF did.
-        #
-        # THE NAME THE ENGINE PULLS IS `macos-firmware-<release>`, which is what
-        # internal/asset.firmwareTag builds. Renaming one without the other is a stage that finds no
-        # firmware and cannot say why.
+      - name: push boot.img
         uses: easydev-org/easyactions/oci-push@main
         with:
-          path: ${{ github.workspace }}/work/macos-firmware.tar
-          tag: macos-firmware-${{ matrix.release }}
+          path: ${{ github.workspace }}/work/out/boot.img
+          tag: macos-firmware-${{ matrix.release }}-boot
           repository: ${{ inputs.disks_repository || github.repository }}
           token: ${{ github.token }}
-          check-name: macos-firmware-${{ matrix.release }}
+          check-name: macos-firmware-${{ matrix.release }}-boot
+
+      - name: push macos.rom
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          path: ${{ github.workspace }}/work/out/macos.rom
+          tag: macos-firmware-${{ matrix.release }}-rom
+          repository: ${{ inputs.disks_repository || github.repository }}
+          token: ${{ github.token }}
+          check-name: macos-firmware-${{ matrix.release }}-rom
+
+      - name: push macos.vars.template
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          path: ${{ github.workspace }}/work/out/macos.vars.template
+          tag: macos-firmware-${{ matrix.release }}-vars
+          repository: ${{ inputs.disks_repository || github.repository }}
+          token: ${{ github.token }}
+          check-name: macos-firmware-${{ matrix.release }}-vars
