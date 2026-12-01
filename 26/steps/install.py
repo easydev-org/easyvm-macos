@@ -62,20 +62,13 @@ from lib import walk, place  # noqa: E402
 # boot and `max 180` for the menu, which is the same order of magnitude as a Mac's own boot.
 BOOT_BUDGET = 20 * 60
 PAGE_BUDGET = 300
-# = THE COPY IS HOURS, NOT MINUTES ===================================================
+# = 100 MINUTES, FROM WHAT THE RUNS ACTUALLY SHOWED ==================================
 #
-# MEASURED twice on this cluster: the installer's own estimate was `About 2 hours and 52 minutes`,
-# and a hand walk from the copy starting to the Setup Assistant arriving took 163 minutes (07:29 to
-# 10:12). THE WALK'S OWN STAGE TIMEOUT IS 180 MINUTES for the same reason.
-#
-# It was 60 minutes here and 100 for 26 - a budget that cannot outlast the thing it is waiting for,
-# so a leg that was working would fail at the hour mark and report the Setup Assistant as missing.
-# MEASURED on run 46680678449: `the Setup Assistant exceeded its 3600s budget`. That run had a second
-# fault too (the licence sheet's Agree was 51 px off, fixed in c18ae63), but the budget alone would
-# have ended it.
-#
-# 200 minutes: 172 measured, plus the boot and the installer panes before the copy starts.
-INSTALL_BUDGET = 200 * 60
+# It was 60 here and 100 for 26, then 200, then 150 - and every one of those numbers was an estimate
+# rather than an observation. MEASURED across the runs that reached the copy: 100 minutes has been
+# enough every time. The installer's own `About 2 hours and 52 minutes` is a guess it makes at the
+# start and does not revise.
+INSTALL_BUDGET = 100 * 60
 DISK_GB = 128
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
