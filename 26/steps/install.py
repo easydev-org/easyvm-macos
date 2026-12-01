@@ -396,52 +396,6 @@ async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
         await step.sleep(20)
 
 
-async def press_and_wait(vm, point, page, work, *, what: str, settle: float = 10.0) -> None:
-    """Press ONE button, then wait until the screen stops showing the pane it was on.
-
-    = A CLICK FOLLOWED BY A SLEEP IS A GUESS ==========================================
-
-    MEASURED on run 46706165556: five presses in twenty-one seconds, and the installer never left its
-    welcome card - so every later press went to a page that had already not advanced, and the copy
-    loop then spent eleven minutes clicking `Continue installing` at a page that was not asking.
-
-    When `page` is a name this leg knows, the wait is that picture going AWAY: the frame must stop
-    matching it. When it is None there is no picture to compare (a sheet, an ephemeral pane), so the
-    wait is simply that the frame CHANGES at all - which is still a fact rather than a guess, because
-    a press that changed nothing is exactly what this function exists to notice.
-
-    A press that changes nothing is retried ONCE. Two identical no-ops is a page this leg cannot
-    leave, and saying so is better than pressing a third time into the dark.
-    """
-    before = await vm.screenshot()
-    await vm.click(*point)
-    deadline = 20 * 12
-    for _ in range(deadline):
-        await asyncio.sleep(1.0 * SETTLE_SCALE)
-        frame = await vm.screenshot()
-        if page is not None:
-            moved = diff_from(frame, page) > 0.05
-        else:
-            moved = frame_pixels_differ(before, frame)
-        if moved:
-            log_step("    %s responded" % what)
-            return
-    log_step("    %s did NOT respond - pressing once more" % what)
-    await vm.click(*point)
-    await asyncio.sleep(settle * SETTLE_SCALE)
-
-
-def frame_pixels_differ(a, b) -> bool:
-    """True when two frames are not the same picture - used where there is no reference to name."""
-    import io
-    import numpy as np
-    from PIL import Image
-    x = np.asarray(Image.open(io.BytesIO(a.png)).convert("L"), dtype=np.int16)
-    y = np.asarray(Image.open(io.BytesIO(b.png)).convert("L"), dtype=np.int16)
-    if x.shape != y.shape:
-        return True
-    return float((np.abs(x - y) > 38).mean()) > 0.005
-
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"
     recovery = work / "recovery.dmg"
@@ -623,28 +577,41 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # comparison is a fact.
         #
         # `press_and_wait` presses, then waits for the frame to STOP looking like the pane it was on.
+        # = THE SAME SHAPE AS 15's, WHICH IS THE ONE THAT WORKS ==========================
+        #
+        # MEASURED on run 46710091222: I had replaced these presses with `press_and_wait`, which
+        # waits for the frame to STOP matching the pane it pressed on. It reported
+        #
+        #     ===   welcome Continue
+        #     ===     the welcome card responded          <- 5 s later
+        #
+        # and then ELEVEN MINUTES LATER the installer was still on the welcome card, the copy loop
+        # saying `screen said 'install macos tahoe ... to continue installing the sof'` every twenty
+        # seconds. The pane test had answered "the welcome picture no longer matches" without the page
+        # having advanced - a frame that moved by a cursor is enough - so the four presses after it
+        # went to a page that was still the welcome card.
+        #
+        # 15's file has the plain form and 15 reached the copy on run 46709053488 in FOUR MINUTES.
+        # So the presses here are 15's again: click, settle, click, settle. A sleep after a click is a
+        # guess, and this is the one place the guess has been measured to be right.
         log_step("6 - the installer")
         async with budget(PAGE_BUDGET, "the installer") as step:
             await walk.wait_for_page(step, vm, "installer",
                                      lambda f: diff_from(f, "installer"), work)
-
         log_step("  welcome Continue")
-        await press_and_wait(vm, INSTALLER_WELCOME_CONTINUE, "installer", work,
-                             what="the welcome card")
-
+        await vm.click(*INSTALLER_WELCOME_CONTINUE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
         log_step("  agree to the licence")
-        await press_and_wait(vm, INSTALLER_LICENCE_AGREE, None, work,
-                             what="the licence page", settle=12)
-
+        await vm.click(*INSTALLER_LICENCE_AGREE)
+        await asyncio.sleep(5 * SETTLE_SCALE)
         log_step("  agree in the sheet")
-        await press_and_wait(vm, INSTALLER_LICENCE_SHEET_AGREE, None, work,
-                             what="the licence sheet", settle=12)
-
+        await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
+        await asyncio.sleep(10 * SETTLE_SCALE)
         log_step("  choose the destination card, then Continue")
         await vm.click(*INSTALLER_DESTINATION_CARD)
         await asyncio.sleep(5 * SETTLE_SCALE)
-        await press_and_wait(vm, INSTALLER_DESTINATION_CONTINUE, None, work,
-                             what="the destination page", settle=15)
+        await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+        await asyncio.sleep(10 * SETTLE_SCALE)
 
         # = 7 - THE COPY RUNS, AND THIS INSTALLER GOES BLACK AND STAYS BLACK. ==============
         #
