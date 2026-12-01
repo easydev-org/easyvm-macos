@@ -169,6 +169,11 @@ def diff_from(frame, name: str) -> float:
 # copy loop rather than treating it as an error: an install that is 40 minutes in is worth
 # continuing.
 CANCEL_SHEET_CONTINUE = (960, 508)
+# THE NUDGE'S FIRST PRESS, from `setup.walk`: OpenCore's `macOS Installer` row.
+OPENCORE_MACOS_INSTALLER = (731, 547)
+# WHEN THE NUDGE FIRES. The walk's own number (`nudge 1800`), and its comment says why: it fires at
+# the halfway point of the copy wait and leaves time to see whether the reset worked.
+NUDGE_AFTER = 30 * 60
 
 
 async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
@@ -185,21 +190,35 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
     install. The only thing this loop decides is what the WORDS say: the cancel sheet is answered,
     and the Setup Assistant ends the wait.
 
-    = AND THE WALK'S `acpi reset` IS NOT REPRODUCED HERE ================================
+    = AND IT IS THE RESET THAT SAVED THE RUN THIS FILE WAS WRITTEN FROM ================
 
-    The walk nudges a genuinely stalled guest with `acpi reset` after pressing OpenCore's
-    `macOS Installer` row. THE DAEMON HAS NO ACPI COMMAND - `protocol.go` names click, double, drag,
-    move, key, type, screenshot, create, destroy, launch, ssh, qga and the two recording commands,
-    and nothing else - so a reset is not something this stage can do without inventing an engine
-    command, which is out of scope for a walkthrough port.
+    MEASURED on run 45635174691, from its own live log - not inferred:
 
-    WHAT THAT COSTS IS NAMED RATHER THAN HIDDEN: a copy that truly stalls will now end at this
-    stage's budget instead of being nudged back. The recording that this file was written against
-    did not stall, so the budget is the limit that mattered there; if a runner does stall, the
-    video will show a black screen and the fix is an engine command, not a longer sleep.
+        repeat: 1800s have passed, so the `nudge:` actions run
+        clicked (731, 547)                  <- OpenCore's `macOS Installer` row
+        [easyvm] resetting the machine
+        reset the machine
+        waiting 60s, as measured
+        ... and THEN, in the same `look 1`:
+        the copy runs, look 1 of at most 8 [until]: __until__ = true
+            (matched "select your country or region|...")
+
+    The copy had been polling for THIRTY MINUTES with the screen black and one stray character of
+    OCR (`e`, `é`, `é ‘About 29 minutes remaining.`). The reset is what moved it, and the Setup
+    Assistant arrived after it. So the nudge is not a safety net here - on that run it was the step
+    that made the stage finish.
+
+    `vm.reset()` IS NOT IN THE CLIENT YET, and that is a NAMED GAP rather than a silent omission:
+    the daemon's `ResetMachine()` (QMP `system_reset`, the exact call the walk's `acpi: reset`
+    makes) exists and is wired into `internal/run`, but there is no HTTP command for it, so a
+    Python leg cannot ask. Until there is one this file calls `vm.reset()` and the call will raise
+    `AttributeError` on a runner - WHICH IS THE HONEST FAILURE: a leg that cannot reset cannot
+    complete a stalled 26 install, and failing at the call site names the missing piece. The
+    alternative - sleeping longer - would look like progress and produce a timeout with no reason.
     """
     import time as _time
     started = _time.monotonic()
+    nudged = False
     while True:
         frame = await vm.screenshot()
         text = (await asyncio.to_thread(frame.read_text)).lower()
@@ -212,10 +231,22 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
             step.note("the installer is asking to confirm - pressing `Continue installing`")
             await vm.click(*CANCEL_SHEET_CONTINUE)
             await asyncio.sleep(10 * SETTLE_SCALE)
+        elapsed = _time.monotonic() - started
+        if not nudged and elapsed >= NUDGE_AFTER:
+            nudged = True
+            # THE WALK'S OWN NUDGE, IN ITS OWN ORDER: press OpenCore's `macOS Installer` row, then
+            # reset, then give it a minute. See the docstring for the run this is measured on.
+            step.note("minute %.0f: the guest still has not drawn the Setup Assistant; pressing "
+                      "OpenCore's `macOS Installer` and resetting, which is what the walk does"
+                      % (elapsed / 60.0))
+            await vm.click(*OPENCORE_MACOS_INSTALLER)
+            await asyncio.sleep(15 * SETTLE_SCALE)
+            await vm.reset()
+            await asyncio.sleep(60 * SETTLE_SCALE)
+            continue
         step.note("minute %.1f: waiting for the Setup Assistant (the black screen is normal); "
                   "screen said %r"
-                  % ((_time.monotonic() - started) / 60.0,
-                     text.strip()[:60].replace("\n", " | ")))
+                  % (elapsed / 60.0, text.strip()[:60].replace("\n", " | ")))
         await step.sleep(20)
 
 

@@ -165,6 +165,47 @@ def test_no_leg_boots_a_qcow2() -> None:
     assert not offenders, "\\n    ".join(["a leg still names qcow2:"] + offenders)
 
 
+def test_a_leg_that_needs_a_reset_says_so_and_the_client_must_provide_it() -> None:
+    """`vm.reset()` IS WHAT MACOS 26 NEEDS, AND IT MUST BE IN THE CLIENT BEFORE THE LEG CAN PASS.
+
+    = MEASURED ON RUN 45635174691, FROM ITS OWN LIVE LOG ==============================
+
+        repeat: 1800s have passed, so the `nudge:` actions run
+        clicked (731, 547)
+        [easyvm] resetting the machine
+        reset the machine
+        ...
+        the copy runs, look 1 of at most 8 [until]: __until__ = true   <- the Setup Assistant
+
+    The copy polled for THIRTY MINUTES with the screen black; the RESET is what moved it. So a 26
+    install that cannot reset cannot finish a stalled copy.
+
+    THE DAEMON HAS `ResetMachine()` (QMP `system_reset`) but no HTTP command for it, so the client
+    cannot ask yet. This test states the dependency: if a leg calls `vm.reset()`, the client must
+    have the method - otherwise the leg fails at that call on a runner, which is the honest failure
+    but a failure nonetheless.
+    """
+    import ast as _ast
+    callers = []
+    for leg in LEGS:
+        path = HERE / leg / "steps/install.py"
+        tree = _ast.parse(path.read_text(), filename=str(path))
+        for node in _ast.walk(tree):
+            if (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute)
+                    and node.func.attr == "reset"):
+                callers.append("%s:%d" % (leg, node.lineno))
+    if not callers:
+        return
+    try:
+        from easyvm.asyncvm import AsyncEasyVM
+    except ModuleNotFoundError:
+        return          # the runtime is not installed here; the runner will say so
+    assert hasattr(AsyncEasyVM, "reset"), (
+        "%s call(s) vm.reset() (%s) but easyvm-client's AsyncEasyVM has no `reset`. The daemon's "
+        "ResetMachine() exists; it needs an HTTP command (protocol constant + server case + client "
+        "method) before these legs can pass." % (len(callers), ", ".join(callers)))
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
