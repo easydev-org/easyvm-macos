@@ -35,6 +35,33 @@ permissions:
   checks: write
 
 jobs:
+  # = A MACOS GUEST CANNOT RUN WITHOUT KVM, AND `stage-python.yml` DOES NOT CHECK ==========
+  #
+  # MEASURED on run 46584657636: the guest booted, qemu printed
+  #
+  #     qemu-system-x86_64: warning: TCG doesn't support requested feature: ... invtsc ...
+  #
+  # and macOS PANICKED on the Apple logo and stayed there - `page-recovery-failing.png` is that
+  # logo, unchanged for 305 seconds. The daemon had silently fallen back to TCG.
+  #
+  # `stage.yml` (the walk's stage) gates on `easyactions/runner-check` with `kvm: true`, and the
+  # comment there says exactly why: "`test -e /dev/kvm` PASSED on run 43063744565 while qemu fell
+  # back to TCG, and the symptom was not an error - the guest booted, everything took fifty times as
+  # long, and macOS could not get the CPU flags it needs." `stage-python.yml` passes
+  # `--device /dev/kvm` to the daemon but never asks whether it works.
+  #
+  # SO THIS REPOSITORY ASKS, BEFORE THE INSTALL: a macOS leg on a runner without KVM fails in one
+  # minute with a sentence that names the cause, instead of forty minutes into a guest that panic'd.
+  kvm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: this runner must have a working /dev/kvm
+        uses: easydev-org/easyactions/runner-check@main
+        with:
+          kvm: true
+          token: ${{ github.token }}
+
   prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -62,9 +89,9 @@ jobs:
             PYTHONUNBUFFERED=1 python3 15/steps/prepare.py --work "$GITHUB_WORKSPACE"
 
   install:
-    needs: prepare
+    needs: [kvm, prepare]
     if: |
-      always() && needs.prepare.result == 'success'
+      always() && needs.kvm.result == 'success' && needs.prepare.result == 'success'
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
     secrets: inherit
     with:
