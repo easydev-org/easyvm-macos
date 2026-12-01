@@ -54,8 +54,14 @@ import sys as _sys
 _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
 from lib import walk  # noqa: E402
 
+# = THE BUDGETS ARE THE WALK'S OWN =====================================================
+#
+# MEASURED on run 46583879231 (the first Python run that actually booted): the screen sat on the
+# Apple logo - `page-recovery-failing.png` is exactly that - for the whole 120 s this file gave it,
+# and the recovery menu arrives MINUTES later. The walk this replaces allows `timeout 900` for the
+# boot and `max 180` for the menu, which is the same order of magnitude as a Mac's own boot.
 BOOT_BUDGET = 20 * 60
-PAGE_BUDGET = 120
+PAGE_BUDGET = 300
 INSTALL_BUDGET = 60 * 60
 DISK_GB = 64
 
