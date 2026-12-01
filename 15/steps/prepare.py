@@ -46,10 +46,18 @@ RECOVERY_FILE = "recovery.dmg"
 
 FIRMWARE_TAG = "macos-firmware-15"
 # each: (filename inside the tar, the tag it is published under, the name the script asks for)
+# = THE THIRD FILE IS NAMED `macos.vars.template` INSIDE THE ARCHIVE =====================
+#
+# MEASURED on run 46580730769: the prepare stage wrote boot.img and macos.rom and then stopped with
+#     macos-firmware.tar is missing macos.vars
+# because the archive holds `macos.vars.template`, not `macos.vars`. `scripts/build-firmware.py`
+# says why in its own words: "the vars file is named `.template` because qemu WRITES to it and each
+# guest needs its own copy". So the row is (name inside the tar, tag, name the script asks for) and
+# the first two need not match the third.
 FIRMWARE_FILES = (
     ("boot.img", "macos-firmware-15-boot", "boot.img"),
     ("macos.rom", "macos-firmware-15-rom", "macos.rom"),
-    ("macos.vars", "macos-firmware-15-vars", "macos.vars"),
+    ("macos.vars.template", "macos-firmware-15-vars", "macos.vars"),
 )
 
 
