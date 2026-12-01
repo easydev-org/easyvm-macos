@@ -266,7 +266,22 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        "-device", "vmware-svga",
+        # = `virtio-vga`, THE SAME AS 15, AND THIS IS WHY THE CLICKS WERE LANDING IN THE MENU BAR ==
+        #
+        # MEASURED on run 46706165556 and every 26 run since: `welcome Continue` was pressed at
+        # (960,720) and the frame the runner saved at failure has THE CURSOR AT (963,13) - the menu
+        # bar, 707 pixels ABOVE the button - with the X coordinate right. That is a pointer mapping
+        # that is correct in one axis and wrong in the other.
+        #
+        # `usb-tablet` sends ABSOLUTE coordinates, and how a guest scales them to its screen depends
+        # on the display device behind it. 15 uses `virtio-vga` and its clicks land where they are
+        # aimed; this leg was still on `vmware-svga`, which was the family's original device. The
+        # difference is not subtle - it is the difference between pressing a button and pressing the
+        # menu bar.
+        #
+        # `vmware-svga` IS WHAT 15 USED BEFORE TOO, and 15 was moved to `virtio-vga` on instruction
+        # after measuring that all three devices draw the same frame. This leg was left behind.
+        "-device", "virtio-vga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
@@ -622,11 +637,28 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # button, which is Continue - the same thing the click was meant to do, down a channel that
         # does not go through pointer coordinates at all. The click is kept as well: if it ever takes,
         # the Return lands on the next page's default, which the sleep afterwards absorbs.
+        # = THE WINDOW IS DRAWN BEFORE IT IS INTERACTIVE =================================
+        #
+        # MEASURED: four runs pressed `welcome Continue` at (960,720) - the exact centre of the 2057
+        # blue pixels that make up this leg's own reference - and the card stayed for ten minutes.
+        # The frame the runner saved at failure and the frame it scored as `best` are BYTE-IDENTICAL
+        # (md5 3c2100a6...), so nothing on screen moved once in the whole run: the presses were not
+        # arriving anywhere.
+        #
+        # AND THE WINDOW SAYS SO ITSELF. In that frame the three traffic lights at the top left are
+        # GREY, not red/amber/green - an INACTIVE window. The installer draws its card first and only
+        # then becomes the key window; a press before that is delivered to nothing, which is exactly
+        # what a byte-identical ten minutes means.
+        #
+        # So the page arriving is not the same event as the page being ready. The settle below is the
+        # wait for the window to activate, and it is the reason the presses here looked like they were
+        # being ignored while the coordinate was right all along.
+        log_step("  let the installer window become active")
+        await asyncio.sleep(25 * SETTLE_SCALE)
+
         log_step("  welcome Continue")
         await vm.click(*INSTALLER_WELCOME_CONTINUE)
-        await asyncio.sleep(2 * SETTLE_SCALE)
-        await vm.key("ret")
-        await asyncio.sleep(5 * SETTLE_SCALE)
+        await asyncio.sleep(8 * SETTLE_SCALE)
         log_step("  agree to the licence")
         await vm.click(*INSTALLER_LICENCE_AGREE)
         await asyncio.sleep(5 * SETTLE_SCALE)
