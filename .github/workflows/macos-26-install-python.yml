@@ -78,7 +78,7 @@ jobs:
       stages: |
         [
           {
-            "name": "macos-15-install",
+            "name": "macos-26-install",
             "script": "26/steps/install.py",
             "assets": {
               "recovery.dmg": "macos-recovery-tahoe",
