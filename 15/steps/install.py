@@ -92,6 +92,10 @@ INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
 # when the hand walk reached it: `Select Your Country or Region`, lit 0.993 over this box.
 SETUP_ASSISTANT_RECT = (560, 236, 1360, 840)
 
+# THE `Uninitialized` LINE UNDER THE DISK'S NAME, in Disk Utility's detail header.
+# MEASURED on this cluster's own full-screen frames: the line is x 370..452, y 140..158, and it
+# is what tells the sparse raw disk apart from OpenCore's boot.img (`GUID Partition Map`).
+UNINITIALIZED_RECT = (370, 140, 452, 158)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
@@ -253,6 +257,7 @@ def diff_from(frame, name: str) -> float:
         "erase": ERASE_RECT,
         "installer": INSTALLER_RECT,
         "setup-assistant": SETUP_ASSISTANT_RECT,
+        "uninitialized": UNINITIALIZED_RECT,
     }[name]
     return walk.one_picture(frame, STEPS / ("reference/page-%s.png" % name), rect,
                             threshold=PIXEL_THRESHOLD)
@@ -372,8 +377,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await vm.click(*point)
             await asyncio.sleep(2 * SETTLE_SCALE)
             frame = await vm.screenshot()
-            text = (await asyncio.to_thread(frame.read_text)).lower()
-            if "uninitialized" in text:
+            # = THE DISK IS RECOGNISED BY ITS DETAIL LINE, AS A PICTURE - NOT BY OCR ==========
+            #
+            # The line under the disk's name reads `Uninitialized` for the sparse raw disk and
+            # `GUID Partition Map` for OpenCore's boot.img. OCR was tried and MEASURED unreliable on
+            # frames this leg really produces (`CD or DVD` read as `CD or DUD`, and two prompt frames
+            # returned an EMPTY string), so the same rule as every other page applies: compare
+            # `page-uninitialized.png` over UNINITIALIZED_RECT.
+            if diff_from(frame, "uninitialized") <= 0.05:
                 step.note("row at +%d px says `Uninitialized` - that is the target disk" % dy)
                 chosen = True
                 break

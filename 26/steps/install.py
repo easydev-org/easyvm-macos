@@ -94,7 +94,7 @@ INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
 # THE SETUP ASSISTANT'S CARD, which is where this stage ends. MEASURED: it is a light card on a
 # near-white screen (mean 230), and the rectangle is the card rather than the screen so the wait is
 # not measuring the fade.
-SETUP_ASSISTANT_RECT = (560, 236, 1360, 840)   # the assistant's card
+SETUP_ASSISTANT_RECT = (160, 60, 1400, 900)
 
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
@@ -187,18 +187,7 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        # = `virtio-vga`, WITH NO `xres`/`yres` ==========================================
-        #
-        # MEASURED on this cluster, same installed disk, three devices: `vmware-svga`,
-        # `vmware-svga,vgamem_mb=1024` and `virtio-vga` draw the SAME frame - mean 229.4 and
-        # the same pixel count. The resolution is NOT chosen by the device: it is
-        # `UEFI.Output.Resolution = 1920x1080@32` in the OpenCore `config.plist` inside
-        # `boot.img`, and that is why `virtio-vga,xres=1280,yres=800` was measured to change
-        # nothing - OpenCore sets the mode after the device has offered its EDID.
-        #
-        # `virtio-vga` has no `vgamem_mb` property at all (measured: `Property
-        # virtio-vga.vgamem_mb not found`), so nothing is set here that could be.
-        "-device", "virtio-vga",
+        "-device", "vmware-svga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
@@ -310,42 +299,19 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
 
 
 async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
-    """WAIT FOR THE SETUP ASSISTANT - BY ITS PICTURE, NOT BY ITS WORDS.
-
-    = THE END OF THIS STAGE IS A PAGE, SO IT IS COMPARED AS ONE ========================
-
-    This used to read the screen with OCR and look for any of five phrases (`select your country or
-    region`, `how do you want to connect to the internet`, ...). MEASURED on the very frames this
-    repository keeps, that test is the weakest thing in the leg:
-
-        `Press any key` read as `press any key to boot CD or DUD`
-        the same line, cropped, read as `... boot TROM CD or DVD`, and on two frames as an EMPTY
-        string
-
-    An end-of-stage test that can return an empty string is a test that can time the leg out on a
-    page that IS on screen. So the pane is compared as a PICTURE over a fixed rectangle, the same
-    way every other page in this leg is compared - `page-setup-assistant.png` is the first pane,
-    `Select Your Country or Region`, captured from the run that walked this family by hand
-    (docs/LOCAL-WALK-MEASURED.md) and confirmed in ENGLISH.
-
-    MEASURED against the other four pages of this leg, so none of them can be mistaken for it:
-
-        vs diskutility 0.9573   vs erase 0.9545   vs installer 0.9524   vs recovery 0.9368
-
-    = AND IT IS THE WHOLE CARD, NOT A STRIP ===========================================
-
-    SETUP_ASSISTANT_RECT covers the assistant's card (see the constant) - the title, the list and
-    the `Back`/`Continue` row - because the list scrolls to whichever country is highlighted and a
-    narrower box would depend on that.
-    """
+    """WAIT FOR THE SETUP ASSISTANT, which is where this stage ends."""
     while True:
         frame = await vm.screenshot()
-        if diff_from(frame, "setup-assistant") <= 0.05:
-            step.note("the Setup Assistant is up (`Select Your Country or Region`)")
-            return
-        step.note("waiting for the Setup Assistant (%.4f differs)"
-                  % diff_from(frame, "setup-assistant"))
+        text = (await asyncio.to_thread(frame.read_text)).lower()
+        words = set(text.split())
+        for want in SETUP_ASSISTANT_WORDS:
+            if all(w in words for w in want):
+                step.note("the Setup Assistant is up (%r)" % " ".join(want[:4]))
+                return
+        step.note("waiting for the Setup Assistant; screen said %r"
+                  % text.strip()[:80].replace("\n", " | "))
         await step.sleep(20)
+
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"

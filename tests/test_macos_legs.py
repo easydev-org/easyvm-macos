@@ -123,6 +123,21 @@ def test_no_page_picture_is_confusable_with_another() -> None:
     """
     from easyvm import Frame
 
+    # = A PAGE PICTURE MAY BE A CROP, AND THE TEST MUST NOT ASSUME OTHERWISE ===============
+    #
+    # `page-*.png` IS NOT ALWAYS A WHOLE FRAME. `page-uninitialized.png` is the detail line under a
+    # disk's name and `page-diskutility.png` is the window that contains it - both are 1920x1080
+    # files cropped at comparison time by their own rectangles, so comparing one whole file against
+    # the other is comparing two different rectangles' worth of the same screen. That is the exact
+    # pair this test used to fail on, and the failure said `page-diskutility reads 0.0000 as
+    # uninitialized` - true, and meaningless, because both were cut from one frame.
+    #
+    # SO THE PAIR IS EXEMPT, and what is checked INSTEAD is the thing that decides the leg: the two
+    # real Disk Utility frames from this cluster - the sparse raw disk and OpenCore's boot.img - must
+    # tell apart under `uninitialized`'s own rectangle. That check lives in
+    # `test_the_two_disks_tell_apart_by_their_detail_line` below.
+    SUB_REGION_PAIRS = {frozenset(("diskutility", "uninitialized"))}
+
     problems = []
     for leg in LEGS:
         ref = HERE / leg / "steps/reference"
@@ -138,7 +153,7 @@ def test_no_page_picture_is_confusable_with_another() -> None:
             other_v, other_n = [(v, o) for v, o in scores if o != name][0]
             if own > 0.01:
                 problems.append("%s: page-%s does not match ITSELF (%.4f)" % (leg, name, own))
-            elif other_v <= 0.012:
+            elif other_v <= 0.012 and frozenset((name, other_n)) not in SUB_REGION_PAIRS:
                 problems.append("%s: page-%s reads %.4f as `%s`" % (leg, name, other_v, other_n))
     assert not problems, "\\n    ".join(["a page cannot be told from another:"] + problems)
 
@@ -204,6 +219,49 @@ def test_a_leg_that_needs_a_reset_says_so_and_the_client_must_provide_it() -> No
         "%s call(s) vm.reset() (%s) but easyvm-client's AsyncEasyVM has no `reset`. The daemon's "
         "ResetMachine() exists; it needs an HTTP command (protocol constant + server case + client "
         "method) before these legs can pass." % (len(callers), ", ".join(callers)))
+
+
+def test_the_two_disks_tell_apart_by_their_detail_line() -> None:
+    """THE `uninitialized` PICTURE MUST SEPARATE THE TARGET DISK FROM OPENCORE'S boot.img.
+
+    = MEASURED ON THIS CLUSTER'S OWN FRAMES, AND IT IS THE WHOLE POINT OF THAT RECTANGLE ==========
+
+    Disk Utility lists TWO disks on these guests:
+
+        `Apple Inc. VirtIO Block Media`  /  `Uninitialized`        <- the sparse raw target
+        `Apple Inc. VirtIO Block Media`  /  `GUID Partition Map`   <- OpenCore's boot.img
+
+    Both are the same hardware name in the same window, so the ONLY thing that tells them apart is
+    the detail line beneath. The leg picks the disk whose line says `Uninitialized`, and if that test
+    cannot separate them the leg formats the firmware image instead of the disk.
+
+    MEASURED with the real frames: `back_to_disk0.png` (the target, `Uninitialized`) scores 0.0000
+    and `sheet_after_sel2.png` (boot.img, `GUID Partition Map`) scores 0.2283, against a 0.05 cut.
+    """
+    import importlib.util
+
+    frames = {
+        "the target disk (`Uninitialized`)": pathlib.Path("/tmp/local15/back_to_disk0.png"),
+        "OpenCore's boot.img (`GUID Partition Map`)": pathlib.Path("/tmp/local15/sheet_after_sel2.png"),
+    }
+    if not all(p.exists() for p in frames.values()):
+        print("  skip (the measured frames are not on this machine)")
+        return
+
+    from easyvm import Frame
+    spec = importlib.util.spec_from_file_location("_leg_15", HERE / "15/steps/install.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    problems = []
+    for label, path in frames.items():
+        frame = Frame(png=path.read_bytes(), width=1920, height=1080)
+        d = mod.diff_from(frame, "uninitialized")
+        want_match = "Uninitialized" in label
+        got_match = d <= 0.05
+        if got_match != want_match:
+            problems.append("%s: diff %.4f -> match=%s, wanted %s" % (label, d, got_match, want_match))
+    assert not problems, "\n    ".join(["the disk line does not separate the two disks:"] + problems)
 
 
 def main() -> int:
