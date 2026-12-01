@@ -193,7 +193,18 @@ INSTALLER_LICENCE_AGREE = (1005, 713)
 # THE SHEET'S `Agree` - 15's (1018,520) IS 51 PX BELOW THE BUTTON. MEASURED on 15's own 3874-frame
 # recording: the sheet's button is x 866..1053, y 446..492, centre (959,469), while (1018,520) lands
 # under it on the page behind - which is how a leg waits an hour for a page that cannot appear.
-INSTALLER_LICENCE_SHEET_AGREE = (959, 469)
+# = THIS LEG'S OWN SHEET, NOT 15's ==================================================
+#
+# MEASURED on this cluster's own macos-26 guest, by pressing through the panes by hand:
+#
+#     the sheet itself   (829,348)-(1089,547)
+#     its `Disagree`     (826..959,  523)
+#     its `Agree`        (995..1062, 523)   centre (1028, 523)
+#
+# 15's is (959,469) - 80 px LEFT and 54 px ABOVE - which lands on THIS sheet's `Disagree` and above
+# the button row entirely. Pressing it does nothing, the sheet stays, and the leg then waits for a
+# next page that cannot be drawn under a modal.
+INSTALLER_LICENCE_SHEET_AGREE = (1028, 523)
 INSTALLER_DESTINATION_CARD = (850, 550)
 INSTALLER_DESTINATION_CONTINUE = (1005, 712)
 
