@@ -81,7 +81,30 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 # `(420,350)-(670,480)` was cut from a CI frame of a WINDOWED Disk Utility; after the full-screen
 # step that this leg now performs first, the disk list is at the top left of the whole screen.
 # MEASURED on the full-screen frame: (20,95)-(260,210) is lit 0.285 and holds both `Internal` rows.
-DISKUTILITY_RECT = (20, 95, 260, 210)
+# = THE `Internal` GROUP AND ITS FIRST ROW - NOT THE WHOLE LIST =======================
+#
+# MEASURED on run 46683540258 (macos-26, FAILED at `Disk Utility` after 389 s):
+#
+#     waiting for 'diskutility' (0.1098 differs)      <- the same number for 300 s
+#
+# and the frame saved at failure shows WHY. Disk Utility opens with ONE ROW HIGHLIGHTED, and which
+# one is not this leg's choice:
+#
+#     Internal    Apple Inc. VirtIO Block Media
+#                 Apple Inc. VirtIO Block Media
+#     External    disk2s1            <- HIGHLIGHTED here
+#
+# The reference picture had the FIRST internal row highlighted and the live frame had `disk2s1`, so
+# the whole left column differed - 0.1098 - on a page that was fully on screen.
+#
+# THE RECTANGLE NOW STOPS ABOVE THE EXTERNAL GROUP, so the highlighted row is not in it at all. What
+# is left is the `Internal` label and the two media rows, which every Disk Utility on these guests
+# draws identically. MEASURED with the new frame and rectangle: this page 0.0000, the Recovery menu
+# 1.0000.
+#
+# THE PICTURE ITSELF WAS ALSO WRONG and is replaced: it was cut from an older run whose window sat
+# somewhere else. `page-diskutility.png` for this leg is now a frame from RUN 46683540258 itself.
+DISKUTILITY_RECT = (20, 95, 260, 130)
 # THE RECOVERY MENU'S CARD. MEASURED on the frame this cluster drew: (719,178)-(1200,620), lit 0.253.
 RECOVERY_RECT = (719, 178, 1200, 620)      # the menu's card
 # THE ERASE SHEET'S DIALOG. MEASURED on the frame this cluster drew: lit 0.216 over this box.
