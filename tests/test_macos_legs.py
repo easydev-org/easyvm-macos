@@ -318,6 +318,48 @@ def test_ssh_panes_tell_apart() -> None:
     assert not problems, "\n    ".join(["a wizard pane cannot be told from another:"] + problems)
 
 
+def test_every_stages_block_is_valid_json() -> None:
+    """`stages:` IS A JSON ARRAY IN A YAML BLOCK SCALAR, SO A `#` IN IT DESTROYS THE JOB.
+
+    = MEASURED ON RUN 46672277251, AND IT COST BOTH MACOS LEGS A RUN ==================
+
+    `prepare` completed successfully and the whole run still reported `failure` with no `install`
+    job at all. The reason was one line I had added inside the JSON:
+
+        "script": "15/steps/install.py",
+        # FOUR TAGS, ONE FILE EACH - no tar is pulled or unpacked any more.
+        "assets": {
+
+    JSON HAS NO COMMENTS. The block scalar parsed as far as the `#`, the array became unparseable, and
+    GitHub dropped the job that needs it - without an annotation, because a reusable-workflow job whose
+    inputs do not evaluate is not a job that can be annotated.
+
+    `stage-python.yml` warns about exactly this in its own words ("an explanation put between its
+    braces makes the whole stage unparseable and the workflow is rejected before any job exists").
+    This test is the warning made mechanical.
+    """
+    import json
+    import yaml
+
+    problems = []
+    for path in sorted(HERE.glob(".github/workflows/*-install-python.yml")):
+        doc = yaml.safe_load(path.read_text())
+        for job_name, job in (doc.get("jobs") or {}).items():
+            stages = (job.get("with") or {}).get("stages")
+            if stages is None:
+                continue
+            try:
+                parsed = json.loads(stages)
+            except Exception as e:  # noqa: BLE001 - the message is the finding
+                problems.append("%s: job %s has unparseable stages: %s"
+                                % (path.name, job_name, str(e)[:90]))
+                continue
+            if not isinstance(parsed, list) or not parsed:
+                problems.append("%s: job %s stages is not a non-empty array"
+                                % (path.name, job_name))
+    assert not problems, "\n    ".join(["a stages block is not JSON:"] + problems)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0
