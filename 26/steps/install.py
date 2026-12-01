@@ -606,8 +606,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         async with budget(PAGE_BUDGET, "the installer") as step:
             await walk.wait_for_page(step, vm, "installer",
                                      lambda f: diff_from(f, "installer"), work)
+        # = THE BUTTON IS THERE AND THE CLICK DOES NOT TAKE, SO THE KEYBOARD IS ASKED =====
+        #
+        # MEASURED, three runs in a row:
+        #
+        #     at page 'installer' (0.0000 differs)   <- the pane is pixel-identical to the reference
+        #     ===   welcome Continue
+        #     ...        six minutes later, the welcome card is still on screen
+        #
+        # A comparison of 0.0000 means the button IS at the coordinate this leg measured from that very
+        # picture - (960,720), the centre of a 2057-pixel blue control. So the click is not finding the
+        # window, not the button, and no amount of re-measuring will change that.
+        #
+        # THE INSTALLER ANSWERS THE KEYBOARD. A Return on the welcome card activates its default
+        # button, which is Continue - the same thing the click was meant to do, down a channel that
+        # does not go through pointer coordinates at all. The click is kept as well: if it ever takes,
+        # the Return lands on the next page's default, which the sleep afterwards absorbs.
         log_step("  welcome Continue")
         await vm.click(*INSTALLER_WELCOME_CONTINUE)
+        await asyncio.sleep(2 * SETTLE_SCALE)
+        await vm.key("ret")
         await asyncio.sleep(5 * SETTLE_SCALE)
         log_step("  agree to the licence")
         await vm.click(*INSTALLER_LICENCE_AGREE)
