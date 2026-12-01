@@ -69,7 +69,14 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 # = THE RECTANGLES, ONE PER PAGE, EACH MEASURED ========================================
 
-DISKUTILITY_RECT = (250, 110, 760, 200)    # the disk's own name strip
+# = THE DISK LIST'S OWN COLUMN, FROM THE RUNNER'S FRAME ================================
+#
+# MEASURED on run 46584911889: `(250,110)-(760,200)` read 0.0725 for the whole budget and the two
+# strips show why - my reference had lit 0.069 there and THE RUNNER'S FRAME HAS lit 0.000, because
+# this Disk Utility window sits lower on a runner than in the picture the rectangle came from.
+# Over (420,350)-(670,480) - the `Internal` rows and the highlighted `disk2s1` - the runner's own
+# frame is lit 0.272 and the page is unmistakable.
+DISKUTILITY_RECT = (420, 350, 670, 480)
 RECOVERY_RECT = (730, 470, 1190, 620)      # the menu's card
 ERASE_RECT = (840, 480, 1340, 660)         # the erase sheet
 INSTALLER_RECT = (820, 430, 1100, 560)     # the installer's Continue card
