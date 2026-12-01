@@ -1,0 +1,95 @@
+name: macos-15-install-python
+
+# MACOS 15 INSTALL AS A PYTHON WALKTHROUGH, beside the `.walk` leg that still proves the disk.
+#
+# WHY BOTH EXIST FOR NOW: the walk has driven this guest for months and its coordinates are where
+# the Python file's coordinates came from; the Python leg is brought up next to it, the same way the
+# twelve Linux legs were. When it has three consecutive passes it becomes the only one.
+#
+# = THE TWO THINGS THAT DIFFER FROM A LINUX LEG ========================================
+#
+#   1. THE FIRMWARE IS THREE FILES IN ONE TAR. `macos-firmware-15` holds boot.img, macos.rom and
+#      macos.vars; `stage-python.yml` pulls one file per tag, so `prepare.py` separates them and
+#      publishes each under its own tag. That is why the prepare job exists here at all.
+#
+#   2. FIVE MEDIA, NOT ONE. recovery.dmg, boot.img, macos.rom, macos.vars and the target disk.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        description: "the ghcr repository that holds the recovery image and the firmware"
+        default: "easydev-org/easyvm-macos"
+      daemon_image_tag:
+        default: "v0.0.4"
+      client_image_tag:
+        default: "v0.0.5-raw"
+
+concurrency:
+  group: macos-15-install-python
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:${{ inputs.client_image_tag }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: take the recovery image and the three firmware files out of their tars
+        # A TAG IS THE FILE NOW. The firmware archive holds THREE files and they are published as
+        # three tags; see 15/steps/prepare.py for the measurement this replaces.
+        uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: macos-15-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 15/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: |
+      always() && needs.prepare.result == 'success'
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
+    secrets: inherit
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: macos-15-install-python
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "64"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "macos-15-install",
+            "script": "15/steps/install.py",
+            "assets": {
+              "recovery.dmg": "macos-recovery-sequoia",
+              "boot.img": "macos-firmware-15-boot",
+              "macos.rom": "macos-firmware-15-rom",
+              "macos.vars": "macos-firmware-15-vars"
+            },
+            "pull": "",
+            "out": "macos15.raw",
+            "publish": "macos15",
+            "seed": "",
+            "timeout": 180
+          }
+        ]
