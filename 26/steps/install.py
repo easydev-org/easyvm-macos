@@ -473,14 +473,30 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
             await vm.click(*INSTALLER_DESTINATION_CONTINUE)
             await asyncio.sleep(10 * SETTLE_SCALE)
             continue
+        # = "HAS NOT DRAWN THE SETUP ASSISTANT" IS NOT THE SAME AS "IS NOT WORKING" =======
+        #
+        # MEASURED on this cluster's own 26 guest (2026-12-02): the install was healthy and writing -
+        # 38 GiB on the disk - and its own countdown said `about 21 minutes remaining` at minute 88.
+        # At minute 80 this branch fired anyway, pressed OpenCore's row and issued `acpi: reset` ON A
+        # WORKING INSTALL, because the only thing it asked was whether the Setup Assistant had
+        # appeared. It had not, and it was not supposed to for another twenty minutes.
+        #
+        # The installer SAYS how it is doing, in its own words: `about N minutes remaining`. That is
+        # the fact the nudge has to respect - a copy that is counting down is a copy that is running,
+        # and a reset there throws away everything it has written.
+        # `remaining` ALONE, because the installer writes both `about 21 minutes remaining` and
+        # `About 1 hour and 44 minutes remaining` - MEASURED on this cluster's own frames, both forms
+        # appear within one install. A test for `minute` misses the second, which is the one a healthy
+        # copy shows for most of its life.
+        counting_down = "remaining" in text
         elapsed = _time.monotonic() - started
-        if not nudged and elapsed >= NUDGE_AFTER:
+        if not nudged and elapsed >= NUDGE_AFTER and not counting_down:
             nudged = True
             # THE WALK'S OWN NUDGE, IN ITS OWN ORDER: press OpenCore's `macOS Installer` row, then
             # reset, then give it a minute. See the docstring for the run this is measured on.
-            step.note("minute %.0f: the guest still has not drawn the Setup Assistant; pressing "
-                      "OpenCore's `macOS Installer` and resetting, which is what the walk does"
-                      % (elapsed / 60.0))
+            step.note("minute %.0f: the guest has drawn nothing for a while and is not counting "
+                      "down; pressing OpenCore's `macOS Installer` and resetting, which is what the "
+                      "walk does" % (elapsed / 60.0))
             await vm.click(*OPENCORE_MACOS_INSTALLER)
             await asyncio.sleep(15 * SETTLE_SCALE)
             await vm.acpi("reset")
