@@ -375,8 +375,15 @@ async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
     # So the wait is `walk.wait_for_page`, which clicks the bottom edge of the frame - where nothing
     # can be pressed - before each comparison. It also prints the number on every poll, so a falling
     # value says the page is arriving and a still one says the screen is not being drawn.
+    # `words=True`: THIS WAIT IS THE ONE THAT NEEDS THE SCREEN'S WORDS.
+    #
+    # MEASURED on run 46801446930: it printed `waiting for 'setup-assistant' (0.0768 differs)` for
+    # forty minutes, and a number that close to the 0.01 threshold cannot say whether the page is a
+    # hair of anti-aliasing away or an entirely different screen. The words can. Every poll now
+    # prints both, which is how macos-26's loop found `select th` standing where an install should
+    # have been.
     await walk.wait_for_page(step, vm, "setup-assistant",
-                             lambda f: diff_from(f, "setup-assistant"), poll=20.0)
+                             lambda f: diff_from(f, "setup-assistant"), poll=20.0, words=True)
 
 async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     disk = work / "disk.raw"

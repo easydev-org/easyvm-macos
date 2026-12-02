@@ -162,7 +162,8 @@ async def record(vm, work: pathlib.Path) -> None:
         print("::warning::could not start the recording: %s" % e, file=sys.stderr)
 
 
-async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0) -> None:
+async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0,
+                         words: bool = False) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
 
     `diff` IS THE LEG'S OWN COMPARISON: `lambda frame: one_picture(frame, ref, rect)`, or a call
@@ -279,10 +280,26 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
             await step.sleep(poll)
             continue
         score = await asyncio.to_thread(diff, frame)
+        # = THE SCORE AND THE WORDS ON THE SAME LINE, WHEN THE LEG ASKS FOR IT ==========
+        #
+        # MEASURED need: macos-15 sat at `waiting for 'setup-assistant' (0.0768 differs)` for
+        # forty minutes, and 0.0768 is close enough to the 0.01 threshold that the number alone
+        # cannot say whether the page was one pixel of anti-aliasing away or a whole different
+        # page. macos-26's loop reads the screen's words and that is how `select th` - the
+        # destination page, standing where an install should have been - was found at all.
+        #
+        # So the same words are available to every wait, ON REQUEST: `words=True` costs one OCR
+        # per poll, which is why it is not the default for the twelve legs that do not need it.
+        said = ""
+        if words:
+            try:
+                said = " | screen said %r" % (await asyncio.to_thread(frame.read_text)).strip()[:80].replace("\n", " ")
+            except Exception:  # noqa: BLE001
+                said = " | screen said (unreadable)"
         if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f differs)" % (name, score))
+            step.note("at page %r (%.4f differs)%s" % (name, score, said))
             return
-        step.note("waiting for %r (%.4f differs)" % (name, score))
+        step.note("waiting for %r (%.4f differs)%s" % (name, score, said))
         if work is not None:
             try:
                 # THE CLOSEST FRAME IS KEPT, NOT THE LAST ONE.
