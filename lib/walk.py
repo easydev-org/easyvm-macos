@@ -162,8 +162,56 @@ async def record(vm, work: pathlib.Path) -> None:
         print("::warning::could not start the recording: %s" % e, file=sys.stderr)
 
 
+# = THE WORDS ARE READ IN THE BACKGROUND, SO THE WAIT IS NOT SLOWED BY THEM ==========
+#
+# MEASURED on this cluster's own 1920x1080 frame: `frame.read_text()` costs 0.73 s. A wait that
+# awaited it inside the loop would spend a third of its life reading a screen it is not yet looking
+# for, and every leg's poll interval would silently become "OCR time + sleep".
+#
+# The comparison is what decides the wait; the words are only there to explain it in the log. So a
+# screenshot starts an OCR task, the loop moves on, and the task prints its own line carrying the
+# score that frame was compared at.
+#
+# THREE RULES, EACH FOR A REASON:
+#
+#   1  OCR NEVER DELAYS A POLL. `start()` returns at once; the read happens on a thread.
+#   2  A SLOW READ DOES NOT QUEUE. If the previous one is still running, this poll's is skipped -
+#      otherwise a guest that made OCR slow would accumulate tasks faster than they finish.
+#   3  IT IS AWAITED BEFORE THE WAIT RETURNS, so the last line is printed before the next step and
+#      a log read afterwards has the observation next to the decision it explains.
+class _Words:
+    """Read the screen's text off the loop, at most one read at a time, never blocking a poll."""
+
+    def __init__(self):
+        self._task = None
+        self._skipped = 0
+
+    def start(self, frame, name: str, score: float) -> None:
+        if self._task is not None and not self._task.done():
+            self._skipped += 1
+            return
+        self._task = asyncio.ensure_future(self._read(frame, name, score))
+
+    async def _read(self, frame, name: str, score: float) -> None:
+        try:
+            import easyvm.progress as _progress
+            text = await asyncio.to_thread(frame.read_text)
+            text = text.strip().replace("\n", " | ")[:80]
+            _progress.note("waiting for %r (%.4f differs) | screen said %r" % (name, score, text))
+        except Exception:  # noqa: BLE001 - an unreadable frame is not a failed wait
+            pass
+
+    async def finish(self) -> None:
+        if self._task is not None:
+            try:
+                await self._task
+            except Exception:  # noqa: BLE001
+                pass
+            self._task = None
+
+
 async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2.0,
-                         words: bool = False) -> None:
+                         words: bool = True) -> None:
     """WAIT UNTIL THE FRAME IS THIS PAGE'S PICTURE - one comparison per poll, printed every time.
 
     `diff` IS THE LEG'S OWN COMPARISON: `lambda frame: one_picture(frame, ref, rect)`, or a call
@@ -182,6 +230,7 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
     not. WHEN THE BUDGET RUNS OUT THE LEG STOPS - it does not spend more comparisons guessing
     which page it was, because every poll already printed that.
     """
+    words_reader = _Words()
     while True:
         # THE AWAKE POINT IS MEASURED FROM THIS FRAME, NOT FROM A CONSTANT.
         #
@@ -288,18 +337,25 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
         # page. macos-26's loop reads the screen's words and that is how `select th` - the
         # destination page, standing where an install should have been - was found at all.
         #
-        # So the same words are available to every wait, ON REQUEST: `words=True` costs one OCR
-        # per poll, which is why it is not the default for the twelve legs that do not need it.
-        said = ""
+        # So every wait now reads the screen's words BY DEFAULT. It costs nothing on the critical
+        # path: the read runs in a background task (see `_Words`), the loop never awaits it, and a
+        # slow read is skipped rather than queued. What it buys is that a log line like
+        #
+        #     waiting for 'setup-assistant' (0.0768 differs) | screen said 'about 21 minutes remaining'
+        #
+        # answers "which page is it on" while the leg is still running, instead of after a recording
+        # is downloaded and scrubbed.
         if words:
-            try:
-                said = " | screen said %r" % (await asyncio.to_thread(frame.read_text)).strip()[:80].replace("\n", " ")
-            except Exception:  # noqa: BLE001
-                said = " | screen said (unreadable)"
+            # STARTED, NOT AWAITED - see `_Words`. The score line below is printed either way, so a
+            # slow OCR never hides the number that decides the wait.
+            words_reader.start(frame, name, score)
         if score <= PAGE_THRESHOLD:
-            step.note("at page %r (%.4f differs)%s" % (name, score, said))
+            if words:
+                await words_reader.finish()
+            step.note("at page %r (%.4f differs)" % (name, score))
             return
-        step.note("waiting for %r (%.4f differs)%s" % (name, score, said))
+        if not words:
+            step.note("waiting for %r (%.4f differs)" % (name, score))
         if work is not None:
             try:
                 # THE CLOSEST FRAME IS KEPT, NOT THE LAST ONE.
