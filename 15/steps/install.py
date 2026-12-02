@@ -592,30 +592,32 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # onto before the recovery volume it booted from.
         frame = await vm.screenshot()
         cards = await asyncio.to_thread(place.disk_cards, frame)
-        if cards:
+        # = TWO CARDS MEANS "NOT CHOSEN YET"; ONE MEANS "CHOSEN, OR ALREADY INSTALLING" ====
+        #
+        # MEASURED frame by frame on the recording of run 46738155109 - the run that finished this
+        # page and installed 39647 MiB:
+        #
+        #     t=170..178  0 cards   the licence sheet is still up
+        #     t=178..186  2 cards   (880,592) and (1036,592)  THE DESTINATION PAGE, NOTHING CHOSEN
+        #     t=186       1 card    (959,557)                 ONE card: a choice has been made
+        #     t=186..    1 card    (959,557)                 the install's own progress page, which
+        #                               draws ONE disk with `About 3 hours and 20 minutes remaining`
+        #
+        # THAT LAST ROW IS WHY THE COUNT MATTERS. The progress page's disk icon is the same shape as
+        # a card, so "a card is on screen" cannot mean "the choice did not take" - it is true for the
+        # whole three-hour install. Pressing the card again there would land on `Cancel` and throw
+        # the install away. TWO cards is the only state in which something still has to be chosen.
+        if len(cards) >= 2:
             card = cards[0]
             log_step("  choose the destination card", "found it at (%d,%d)" % card)
         else:
             card = INSTALLER_DESTINATION_CARD
-            log_step("  choose the destination card", "no card found; pressing the recorded point")
+            log_step("  choose the destination card",
+                     "%d card(s) on screen; pressing the recorded point" % len(cards))
         await vm.click(*card)
         await asyncio.sleep(5 * SETTLE_SCALE)
         await vm.click(*INSTALLER_DESTINATION_CONTINUE)
         await asyncio.sleep(10 * SETTLE_SCALE)
-        # = AND THE PAGE MUST HAVE MOVED, OR THE PRESS DID NOT LAND ======================
-        #
-        # `Continue` is GREY until a card is selected, and a press on a grey button does nothing -
-        # which, to a copy loop watching for the Setup Assistant, is indistinguishable from an
-        # install that started and went black. So "are the cards still there?" is asked directly: if
-        # they are, nothing was chosen, and the press is made again on the card's icon.
-        frame = await vm.screenshot()
-        if await asyncio.to_thread(place.disk_cards, frame):
-            log_step("  the cards are still on screen; pressing again")
-            if cards:
-                await vm.click(cards[0][0], cards[0][1] - 28)
-                await asyncio.sleep(4 * SETTLE_SCALE)
-            await vm.click(*INSTALLER_DESTINATION_CONTINUE)
-            await asyncio.sleep(10 * SETTLE_SCALE)
 
 
         # = 7 - THE COPY RUNS, and this stage ends at the SETUP ASSISTANT. =================
