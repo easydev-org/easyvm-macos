@@ -242,3 +242,60 @@ def sheet_agree(frame, search=SHEET_SEARCH):
     if not ys:
         return None
     return int((right[0] + right[1]) // 2) + x0, int((min(ys) + max(ys)) // 2)
+
+
+# = THE DESTINATION PAGE'S CARDS, FOUND BY THEIR OWN SHAPE ==============================
+#
+# MEASURED on this cluster's own 26 guest, on the pages it really draws:
+#
+#     the destination page, two cards   (880, 591) and (1036, 592)
+#     the destination page, one card    (959, 592)
+#     the welcome card                  nothing
+#     the licence page                  nothing
+#     the licence sheet                 nothing
+#     15's sheet                        nothing
+#
+# A disk card is a rounded rectangle about 150 px wide and 170 px tall, and it is the only thing on
+# any of these pages with that shape. The install target is the LEFTMOST card: macOS lists the
+# volumes it can install onto before the recovery volume it booted from, and on a healthy run the
+# left card is `Macintosh HD` and the right is `macOS Base System`.
+CARD_BAND = (0, 470, 1920, 700)
+
+
+def disk_cards(frame, band=CARD_BAND):
+    """The centres of the destination page's disk cards, left to right. Empty on any other page."""
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.int16)
+    x0, y0, w, h = band
+    x1, y1 = min(x0 + w, a.shape[1]), min(y0 + h, a.shape[0])
+    blocks = []
+    for y in range(y0, y1):
+        xs = np.where(a[y, x0:x1].mean(1) > 48)[0]
+        if len(xs) == 0:
+            continue
+        runs = []
+        cur = [xs[0]]
+        for x in xs[1:]:
+            if x - cur[-1] <= 10:
+                cur.append(x)
+            else:
+                runs.append([cur[0], cur[-1]])
+                cur = [x]
+        runs.append([cur[0], cur[-1]])
+        for s, e in runs:
+            if 60 <= e - s <= 230:
+                blocks.append((y, int(s) + x0, int(e) + x0))
+    clusters = []
+    for y, s, e in blocks:
+        for c in clusters:
+            if abs(c["s"] - s) < 25 and abs(c["e"] - e) < 25:
+                c["ys"].append(y)
+                break
+        else:
+            clusters.append({"s": s, "e": e, "ys": [y]})
+    out = [((c["s"] + c["e"]) // 2, (min(c["ys"]) + max(c["ys"])) // 2)
+           for c in clusters if len(c["ys"]) >= 60]
+    out.sort()
+    return out

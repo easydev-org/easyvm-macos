@@ -569,10 +569,53 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
         await asyncio.sleep(10 * SETTLE_SCALE)
         log_step("  choose the destination card, then Continue")
-        await vm.click(*INSTALLER_DESTINATION_CARD)
+        # = THE CARD IS FOUND IN THE FRAME, BECAUSE THE WINDOW DOES NOT SIT STILL ==========
+        #
+        # MEASURED, and it is the whole of macos-26's remaining fault:
+        #
+        #     run 44b73aa  the same numbers went through this page and the install finished,
+        #                  39647 MiB on the disk and the artifact pushed
+        #     run d002970  the same numbers left the leg on `select th...` for eighteen minutes
+        #
+        # Same code, same constants, different outcome - so the numbers were never the problem.
+        # The WINDOW was drawn somewhere else, and a constant cannot follow that. This family has
+        # written that sentence five times; here is the code that obeys it.
+        #
+        # `place.disk_cards` finds the cards by their own shape - a 150x170 rounded rectangle, the
+        # only thing on any of these pages that shape - and is empty on the welcome card, the licence
+        # page, both sheets, and 15's sheet. MEASURED on all six frames:
+        #
+        #     two cards   (880, 591) and (1036, 592)      one card   (959, 592)
+        #     every other page                            nothing
+        #
+        # The install target is the LEFTMOST card, because macOS lists the volumes it can install
+        # onto before the recovery volume it booted from.
+        frame = await vm.screenshot()
+        cards = await asyncio.to_thread(place.disk_cards, frame)
+        if cards:
+            card = cards[0]
+            log_step("  choose the destination card", "found it at (%d,%d)" % card)
+        else:
+            card = INSTALLER_DESTINATION_CARD
+            log_step("  choose the destination card", "no card found; pressing the recorded point")
+        await vm.click(*card)
         await asyncio.sleep(5 * SETTLE_SCALE)
         await vm.click(*INSTALLER_DESTINATION_CONTINUE)
         await asyncio.sleep(10 * SETTLE_SCALE)
+        # = AND THE PAGE MUST HAVE MOVED, OR THE PRESS DID NOT LAND ======================
+        #
+        # `Continue` is GREY until a card is selected, and a press on a grey button does nothing -
+        # which, to a copy loop watching for the Setup Assistant, is indistinguishable from an
+        # install that started and went black. So "are the cards still there?" is asked directly: if
+        # they are, nothing was chosen, and the press is made again on the card's icon.
+        frame = await vm.screenshot()
+        if await asyncio.to_thread(place.disk_cards, frame):
+            log_step("  the cards are still on screen; pressing again")
+            if cards:
+                await vm.click(cards[0][0], cards[0][1] - 28)
+                await asyncio.sleep(4 * SETTLE_SCALE)
+            await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+            await asyncio.sleep(10 * SETTLE_SCALE)
 
 
         # = 7 - THE COPY RUNS, and this stage ends at the SETUP ASSISTANT. =================
