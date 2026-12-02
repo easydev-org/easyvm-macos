@@ -149,3 +149,80 @@ def find_all_words(frame, word: str):
         w, h = int(data["width"][i]), int(data["height"][i])
         out.append((x + w // 2, y + h // 2))
     return sorted(out, key=lambda p: (p[1], p[0]))
+
+
+# = FIND A SHEET'S TWO SIDE-BY-SIDE BUTTONS, IN THE FRAME THAT IS ON SCREEN =============
+#
+# MEASURED on macos-15's own failure frames, four runs apart:
+#
+#     run 46731843204   Disagree x 846..955   Agree x 964..1073  row y 509..536
+#     run 46740791126   Disagree x 846..955   Agree x 964..1073  row y 509..536
+#
+# and on this cluster's own 26 guest the same sheet, drawn by the same installer, at
+#
+#     Disagree x 880..965   Agree x 1000..1075   row y 515..536
+#
+# THE SHEET MOVES WITH THE WINDOW, which is the rule this family has now paid for repeatedly (a
+# coordinate measured on one guest is not a coordinate on another). So it is not measured at all -
+# it is FOUND, in the frame the runner is about to press.
+#
+# The thing being found is a signature, not a picture: a licences sheet draws exactly two buttons of
+# similar width, side by side, a few pixels apart, on one row. Nothing else in these installers does.
+SHEET_SEARCH = (0, 430, 1920, 640)
+
+
+def sheet_agree(frame, search=SHEET_SEARCH):
+    """The centre of the RIGHT of two side-by-side buttons in a sheet, or None.
+
+    `search` is (x, y, w, h) like every other rectangle in this file. The pair must have similar
+    widths and a small gap, which is what a `Disagree | Agree` row looks like and what nothing else
+    on these pages does.
+    """
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.int16)
+    x0, y0, w, h = search
+    x1, y1 = min(x0 + w, a.shape[1]), min(y0 + h, a.shape[0])
+    best = None
+    for y in range(y0, y1):
+        bright = a[y, x0:x1].mean(1) > 80
+        xs = np.where(bright)[0]
+        if len(xs) == 0:
+            continue
+        runs = []
+        cur = [xs[0]]
+        for x in xs[1:]:
+            if x - cur[-1] <= 5:
+                cur.append(x)
+            else:
+                runs.append([cur[0], cur[-1]])
+                cur = [x]
+        runs.append([cur[0], cur[-1]])
+        big = [r for r in runs if 70 <= r[1] - r[0] <= 140]
+        for i in range(len(big) - 1):
+            left, right = big[i], big[i + 1]
+            gap = right[0] - left[1]
+            wl, wr = left[1] - left[0], right[1] - right[0]
+            if 5 <= gap <= 40 and abs(wl - wr) <= 25:
+                best = (y, left, right)
+                break
+        if best:
+            break
+    if not best:
+        return None
+    row, left, right = best
+    # THE BUTTON'S OWN BOTTOM EDGE: scan down while the button's pixels stay lit. The label inside
+    # is BRIGHTER than the button, so "lit" is measured against the button's own mean rather than a
+    # fixed level - a fixed one stops at the first pixel of text.
+    inside = a[row, right[0] + 4:right[1] - 4]
+    lit = float(inside.mean())
+    ys = []
+    for yy in range(row, min(y1, row + 60)):
+        if a[yy, right[0] + 4:right[1] - 4].mean() >= lit * 0.8:
+            ys.append(yy)
+        elif ys:
+            break
+    if not ys:
+        return None
+    return int((right[0] + right[1]) // 2) + x0, int((min(ys) + max(ys)) // 2)
