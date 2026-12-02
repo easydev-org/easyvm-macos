@@ -573,14 +573,44 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # The press is repeated until the licence page's own `Agree` button is on screen, which is
         # how the page announces itself: `page-terms.png` cannot be used for this (measured, its mean
         # is 228.5 - it is a LIGHT-theme picture of some other build, not this dark installer).
-        # TWO PRESSES 15 SECONDS APART, NOT ONE AFTER EIGHT. The recording shows the licence page
-        # arriving about fifteen seconds after `Continue`: the press at eight seconds lands on the
-        # greyed welcome card, and the second one - once the page is really there - opens the sheet.
         log_step("  agree to the licence")
-        await vm.click(*INSTALLER_LICENCE_AGREE)
-        await asyncio.sleep(8 * SETTLE_SCALE)
-        await vm.click(*INSTALLER_LICENCE_AGREE)
-        await asyncio.sleep(5 * SETTLE_SCALE)
+        # = THE TWO THINGS THE RECORDING SAYS ABOUT THIS WAIT ===============================
+        #
+        # MEASURED on this leg's own recording (run 46709053488, 6243 s), one frame a second through
+        # the whole of this step:
+        #
+        #   1  `Continue` puts up `Loading Installation Information...` and takes TEN TO TWENTY
+        #      SECONDS over it. MEASURED as the brightness of the bar's own row
+        #      (830..1095, 425..470): 131 while it is up, 47 when it is gone. This leg has no such
+        #      step visible in 26, and 26's eight-second sleep is enough there and not here.
+        #
+        #   2  THE SHEET ARRIVES ABOUT 22 s AFTER `Continue`, not five. Pressing `Agree` at +8 s and
+        #      +13 s - what this leg did - presses a page that is not drawn yet, and every press after
+        #      that inherits the miss. The measurement that this really happens: in the recording the
+        #      sheet's `Agree` keeps a brightness of 124.1 for all 24 frames either side of the press,
+        #      i.e. ITS BUTTON WAS NEVER PRESSED, and the sheet is still up when the recording ends.
+        #
+        # So the wait is driven by what is on the screen, not by a number of seconds: press `Agree`
+        # while the licence page is up, and stop the moment the sheet is found. Nothing is pressed
+        # while the loading bar is up, which is what produced the repeat loading cycles in that
+        # recording - three of them, one per press that landed on the greyed card.
+        # PRESS `Agree` AT MOST ONCE PER SIGHTING, NOT ON A TIMER.
+        #
+        # The recording shows the same loading bar three separate times - one for each press that
+        # landed on the greyed welcome card - so a press on a timer is what CREATED the cycles. Here
+        # the loop only looks, and presses `Agree` when the licence page is drawn and no sheet is up
+        # yet, which is the one state that press belongs to.
+        point = None
+        pressed = 0
+        for _ in range(40):
+            frame = await vm.screenshot()
+            point = await asyncio.to_thread(place.sheet_agree, frame)
+            if point is not None:
+                break
+            if pressed < 3 and not await asyncio.to_thread(place.loading_bar, frame):
+                await vm.click(*INSTALLER_LICENCE_AGREE)
+                pressed += 1
+            await asyncio.sleep(2 * SETTLE_SCALE)
         log_step("  agree in the sheet")
         # = THE SHEET ARRIVES LATER THAN THE CLICK THAT EXPECTS IT =======================
         #

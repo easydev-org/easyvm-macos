@@ -319,3 +319,27 @@ def disk_cards(frame, band=CARD_BAND):
            for c in clusters if len(c["ys"]) >= 60]
     out.sort()
     return out
+
+
+# = MACOS 15's OWN LOADING STEP, WHICH 26 DOES NOT HAVE ================================
+#
+# MEASURED on macos-15's recording (run 46709053488), one frame a second:
+#
+#     the loader's own bar   (830..1095, 425..470)   brightness 131 while up, 47 when gone
+#
+# So one number separates "the installer is still thinking" from "the page is ready", and it is
+# measured on the frames this leg really produces rather than inferred from the words, which OCR
+# reads inconsistently on this dim overlay.
+LOADING_BAND = (830, 425, 265, 45)
+LOADING_LIT = 100.0
+
+
+def loading_bar(frame, band=LOADING_BAND, lit=LOADING_LIT):
+    """True while `Loading Installation Information...` is on screen."""
+    import io
+    import numpy as np
+    from PIL import Image
+    a = np.asarray(Image.open(io.BytesIO(frame.png)).convert("RGB"), dtype=np.int16)
+    x0, y0, w, h = band
+    x1, y1 = min(x0 + w, a.shape[1]), min(y0 + h, a.shape[0])
+    return float(a[y0:y1, x0:x1].mean()) > lit
