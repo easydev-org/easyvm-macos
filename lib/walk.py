@@ -95,7 +95,8 @@ def _reference_array(reference, rect, threshold: float):
     return arr
 
 
-def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXEL_THRESHOLD) -> float:
+def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXEL_THRESHOLD,
+                shift: int = 0) -> float:
     """THE FRACTION OF PIXELS THAT MOVED between this frame and one reference picture.
 
     This is the whole of what a page test is in this repository: no OCR, no words, no profile.
@@ -108,15 +109,66 @@ def one_picture(frame, reference: pathlib.Path, rect, *, threshold: float = PIXE
     import io
     import numpy as np
     from PIL import Image
-    a = Image.open(io.BytesIO(frame.png)).convert("L")
+    img = Image.open(io.BytesIO(frame.png)).convert("L")
     if rect is not None:
         x1, y1, x2, y2 = rect
-        a = a.crop((x1, y1, x2, y2))
+        if shift:
+            # A SHIFT NEEDS ROOM TO MOVE INTO: crop `span` more on each side, then slide the
+            # reference over that taller strip. Cropping to the exact rectangle first - which is
+            # what this did - leaves nothing to slide, and the shift silently does nothing
+            # (MEASURED: shift=0 and shift=6 both returned 0.0873 on the frame that needed -4).
+            y0 = max(0, y1 - shift)
+            y3 = min(img.height, y2 + shift)
+            strip = np.asarray(img.crop((x1, y0, x2, y3)), dtype=np.float64)
+            b = _reference_array(reference, rect, threshold)
+            if strip.shape[1] != b.shape[1]:
+                return 9.9
+            return _best_shift(strip, b, threshold, shift)
+        a = img.crop((x1, y1, x2, y2))
     b = _reference_array(reference, rect, threshold)
     av = np.asarray(a, dtype=np.float64)
     if av.shape != b.shape:
         return 9.9
     return float((np.abs(av - b) > threshold * 255.0).mean())
+
+
+# = A PAGE THAT IS FOUR PIXELS FROM WHERE IT WAS MEASURED IS STILL THAT PAGE ==========
+#
+# MEASURED on macos-15 run 46801446930: the Setup Assistant WAS on screen - whole-frame mean 229.4,
+# exactly its reference's - and the leg reported `waiting for 'setup-assistant' (0.0768 differs)` for
+# forty minutes. The cause was not the page:
+#
+#     reference picture   the title's body at y 433..446
+#     that run's frame    the title's body at y 429..442       FOUR PIXELS higher
+#
+# The window is not always drawn at the same height, and a rectangle measured on one frame cuts a
+# different part of a line on another. Every reference in this repository was captured once, so this
+# is true of all of them; it only shows where a rectangle is thin enough for a few pixels to matter.
+#
+# So a comparison may slide the FRAME over the reference by a few pixels and keep the best score.
+# MEASURED on that pair, over the title band (700,400,1250,475):
+#
+#     no shift    0.0935        shift -4 px    0.0000
+#
+# Zero. The page was there all along, four pixels up.
+SHIFT_PIXELS = 6
+
+
+def _best_shift(a, b, threshold: float, span: int = SHIFT_PIXELS) -> float:
+    """The smallest difference between `b` and `a` slid vertically by up to `span` pixels."""
+    import numpy as np
+    h, w = b.shape
+    best = 9.9
+    for dy in range(-span, span + 1):
+        y0, y1 = dy, dy + h
+        if y0 < 0 or y1 > a.shape[0]:
+            continue
+        score = float((np.abs(a[y0:y1] - b) > threshold * 255.0).mean())
+        if score < best:
+            best = score
+            if best <= 0.0:
+                break
+    return best
 
 
 def _blank(frame) -> bool:

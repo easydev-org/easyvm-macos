@@ -101,7 +101,27 @@ INSTALLER_RECT = (560, 130, 1360, 760)     # the installer's Continue card
 # which means a finished desktop would have been accepted as the Setup Assistant. The title line
 # tells them apart: over (700,380)-(1220,470) this pane scores 0.0000 against itself, the DESKTOP
 # 0.0846 and the Recovery menu 0.9328.
-SETUP_ASSISTANT_RECT = (700, 380, 1220, 470)
+# = THE RECTANGLE WAS A 90-PIXEL STRIP ACROSS A LINE THAT MOVES FOUR PIXELS =========
+#
+# MEASURED on run 46801446930's own recording, which HAD REACHED the Setup Assistant and then spent
+# forty minutes reporting `waiting for 'setup-assistant' (0.0768 differs)`:
+#
+#     t=1800 onward   the screen is `Select Your Country or Region` - the page this test wants
+#                     whole-frame mean 229.4, EXACTLY the reference picture's 229.4
+#
+# and 0.0768 is not the page being different. It is the TITLE moving:
+#
+#     reference picture   title body at y 433..446
+#     that run's frame    title body at y 429..442      FOUR PIXELS higher
+#
+# The rectangle was (700,380,1220,470) - a ninety-pixel strip whose bottom edge cut through that
+# title, so a four-pixel window shift moved a third of the strip's content. Measured on those two
+# frames: 0.0769, which is the 0.0768 the log printed.
+#
+# The whole card absorbs the shift: measured 0.0354 on the same pair, and the other two Setup
+# Assistant panes in `26` are the same card at the same place. `page-country.png` is the same page
+# as this one (measured: identical apart from four pixels of the menu-bar clock).
+SETUP_ASSISTANT_RECT = (700, 400, 1250, 475)
 
 # THE `Uninitialized` LINE UNDER THE DISK'S NAME, in Disk Utility's detail header.
 # MEASURED on this cluster's own full-screen frames: the line is x 370..452, y 140..158, and it
@@ -330,8 +350,14 @@ def diff_from(frame, name: str) -> float:
         "setup-assistant": SETUP_ASSISTANT_RECT,
         "uninitialized": UNINITIALIZED_RECT,
     }[name]
+    # THE SETUP ASSISTANT IS ALLOWED TO SIT A FEW PIXELS HIGHER OR LOWER THAN ITS PICTURE.
+    # MEASURED on run 46801446930: the page was ON SCREEN - whole-frame mean 229.4, exactly the
+    # reference's - and this comparison said 0.0768 for forty minutes, because the title had moved
+    # four pixels up with the window. Over the title band, a four-pixel shift scores 0.0000.
+    # See `walk.SHIFT_PIXELS` for the measurement and why every reference here can need it.
+    shift = 6 if name == "setup-assistant" else 0
     return walk.one_picture(frame, STEPS / ("reference/page-%s.png" % name), rect,
-                            threshold=PIXEL_THRESHOLD)
+                            threshold=PIXEL_THRESHOLD, shift=shift)
 
 
 async def wait_setup_assistant(step, vm: AsyncEasyVM) -> None:
