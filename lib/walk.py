@@ -406,8 +406,13 @@ async def wait_for_page(step, vm, name: str, diff, work=None, *, poll: float = 2
                 await words_reader.finish()
             step.note("at page %r (%.4f differs)" % (name, score))
             return
-        if not words:
-            step.note("waiting for %r (%.4f differs)" % (name, score))
+        # THE SCORE IS PRINTED BY THE LOOP, ALWAYS, AND THE WORDS ARE AN ADDITION.
+        #
+        # MEASURED need, run 46834232922 (windows-11): with `words=True` the score line was left to
+        # the background OCR task, so when a read took long the log went SILENT for fifteen minutes
+        # and the wait looked hung - the exact failure the words were added to prevent. The number
+        # that decides the wait must never depend on the read that only explains it.
+        step.note("waiting for %r (%.4f differs)" % (name, score))
         if work is not None:
             try:
                 # THE CLOSEST FRAME IS KEPT, NOT THE LAST ONE.
