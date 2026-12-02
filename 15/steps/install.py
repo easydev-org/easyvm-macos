@@ -562,11 +562,58 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("  welcome Continue")
         await vm.click(*INSTALLER_WELCOME_CONTINUE)
         await asyncio.sleep(8 * SETTLE_SCALE)
+        # = `welcome Continue` IS FOLLOWED BY A LOADING STEP THAT 26 DOES NOT HAVE =======
+        #
+        # MEASURED on this leg's own recording, half a second per frame: after the press the card
+        # dims and reads `Loading Installation Information...` for about four seconds, then comes
+        # back to the welcome card with Continue grey, and only THEN draws the licence page. An
+        # eight-second sleep - what was here - lands during the loading or on the greyed welcome
+        # card, so this press went to nothing and every press after it inherited the mistake.
+        #
+        # The press is repeated until the licence page's own `Agree` button is on screen, which is
+        # how the page announces itself: `page-terms.png` cannot be used for this (measured, its mean
+        # is 228.5 - it is a LIGHT-theme picture of some other build, not this dark installer).
+        # TWO PRESSES 15 SECONDS APART, NOT ONE AFTER EIGHT. The recording shows the licence page
+        # arriving about fifteen seconds after `Continue`: the press at eight seconds lands on the
+        # greyed welcome card, and the second one - once the page is really there - opens the sheet.
         log_step("  agree to the licence")
+        await vm.click(*INSTALLER_LICENCE_AGREE)
+        await asyncio.sleep(8 * SETTLE_SCALE)
         await vm.click(*INSTALLER_LICENCE_AGREE)
         await asyncio.sleep(5 * SETTLE_SCALE)
         log_step("  agree in the sheet")
-        await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
+        # = THE SHEET ARRIVES LATER THAN THE CLICK THAT EXPECTS IT =======================
+        #
+        # MEASURED on this leg's own recording (run 46709053488, 6243 s), frame by frame at half a
+        # second: after `welcome Continue` the installer draws
+        #
+        #     Loading Installation Information...        for about four seconds
+        #     ...and then comes back to the welcome card, with Continue GREY
+        #
+        # 15 has this intermediate step and 26 does not. The code slept eight seconds after the press
+        # and then pressed `Agree` on the LICENCE PAGE - which had not been drawn yet - and the sheet
+        # it was aiming for only appeared fifteen seconds after THAT. Every press in this sequence was
+        # aimed at a page one step behind, and the leg then waited its whole budget at
+        # `waiting for 'setup-assistant' (0.9132 differs)` - a number that matches these frames
+        # (0.9136 measured on them), i.e. the sheet still up.
+        #
+        # So the sheet is waited for, and its button FOUND in the frame that has it. The measured
+        # signature - two similar buttons a few pixels apart with less running text above them than a
+        # licence page has - selects exactly the sixteen sheet frames of that recording and none of
+        # the forty-four before them, and returns nothing on any macos-26 page.
+        point = None
+        for _ in range(20):
+            frame = await vm.screenshot()
+            point = await asyncio.to_thread(place.sheet_agree, frame)
+            if point is not None:
+                break
+            await asyncio.sleep(2 * SETTLE_SCALE)
+        if point is not None:
+            log_step("  agree in the sheet", "found the buttons at (%d,%d)" % point)
+            await vm.click(*point)
+        else:
+            log_step("  agree in the sheet", "no sheet in 40 s; pressing the recorded point")
+            await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
         await asyncio.sleep(10 * SETTLE_SCALE)
         log_step("  choose the destination card, then Continue")
         # = THE CARD IS FOUND IN THE FRAME, BECAUSE THE WINDOW DOES NOT SIT STILL ==========

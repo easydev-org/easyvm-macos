@@ -228,6 +228,26 @@ def sheet_agree(frame, search=SHEET_SEARCH):
                a[cy, right[1] + 20:right[1] + 160].mean())
     if max(outside) > 120:
         return None
+    # = AND THE THING ABOVE THE BUTTONS SAYS WHICH PAGE THIS IS ==========================
+    #
+    # MEASURED on macos-15's own recording, on the frames either side of the sheet appearing:
+    #
+    #     the welcome / licence page   buttons at y 586, and the 60 px above them hold 13205 lit
+    #                                  pixels - a block of running body text
+    #     the sheet on top of it       buttons at y 522, and the same band holds 5492 lit pixels -
+    #                                  a three-line bold heading
+    #
+    # 13205 against 5492: the sheet's heading is less than half the page's body text, which is what
+    # a sheet looks like and what a page does not.
+    #
+    # Both pages have two similar buttons a few pixels apart, so the pair alone cannot tell them
+    # apart; the PAGE above the pair can. A sheet's heading is short and pure white, a licence page's
+    # body is long and grey. Without this test, macos-15's frames from the welcome page were answered
+    # with (1012,586) - the right answer to the wrong question.
+    band = a[max(0, cy - 100):max(1, cy - 40), left[0]:right[1]]
+    lit = int((band > 120).sum())
+    if lit > 8000:
+        return None
     # THE BUTTON'S OWN BOTTOM EDGE: scan down while the button's pixels stay lit. The label inside
     # is BRIGHTER than the button, so "lit" is measured against the button's own mean rather than a
     # fixed level - a fixed one stops at the first pixel of text.
