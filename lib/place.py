@@ -212,6 +212,22 @@ def sheet_agree(frame, search=SHEET_SEARCH):
     if not best:
         return None
     row, left, right = best
+    # = AND IT MUST BE A SHEET, NOT THE PAGE UNDERNEATH ==================================
+    #
+    # MEASURED on the two pages this installer really draws, and they both have a pair of buttons:
+    #
+    #     the licence page itself   buttons at y 559, and the pixel 160 px to the LEFT of `Agree`
+    #                               reads 255 - the white licence text of the page behind
+    #     the sheet on top of it    buttons at y 522, and the same pixel reads 24..76 - the dark
+    #                               dimmed page a sheet casts over
+    #
+    # A sheet FLOATS: everything just outside it is darker than it is. So the pair is only accepted
+    # when the pixels to its left and right are dark, which is what tells the sheet from the page.
+    cy = row
+    outside = (a[cy, max(0, left[0] - 160):max(1, left[0] - 20)].mean(),
+               a[cy, right[1] + 20:right[1] + 160].mean())
+    if max(outside) > 120:
+        return None
     # THE BUTTON'S OWN BOTTOM EDGE: scan down while the button's pixels stay lit. The label inside
     # is BRIGHTER than the button, so "lit" is measured against the button's own mean rather than a
     # fixed level - a fixed one stops at the first pixel of text.
