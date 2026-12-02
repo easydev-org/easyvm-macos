@@ -160,7 +160,23 @@ SETUP_ASSISTANT_RECT = (160, 60, 1400, 900)
 #
 # on the SAME code that had found the disk on 46687281041 - which is what an OCR test does when the
 # frame is drawn slightly differently. The picture is this leg's own frame, so the test is repeatable.
-UNINITIALIZED_RECT = (378, 143, 540, 152)
+# = THE RECTANGLE WAS ON THE TITLE, NOT ON THE WORD - AND THAT IS WHY IT ERASED THE WRONG DISK ==
+#
+# MEASURED on this leg's own recording (run 46791297456), which erased the 268.4 MB OpenCore disk
+# instead of the 128 GiB target and then sat at `Continue` disabled for seventy-five minutes:
+#
+#     the detail pane draws
+#         y 132..150   `Apple Inc. VirtIO Block Media`      <- the TITLE: the same for both disks
+#         y 158..167   `Uninitialized`  or `GUID Partition Map`   <- the only thing that differs
+#
+# and the rectangle here was `(378,143,540,152)` - the BOTTOM OF THE TITLE, ending one row into the
+# blank gap above the word. So the test was asking "is this a VirtIO Block Media?" and answering yes
+# for every disk in the list, including the one whose detail says `GUID Partition Map`.
+#
+# MEASURED on the frames of that run: the old rectangle scored 0.0000 - a perfect match - on the
+# disk whose pane reads `Internal Physical Disk - GUID Partition Map`. The new one, on y 158..168,
+# scores 0.44 on that same frame and 0.0000 only on a frame that really says `Uninitialized`.
+UNINITIALIZED_RECT = (378, 158, 540, 168)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 

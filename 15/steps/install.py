@@ -106,7 +106,19 @@ SETUP_ASSISTANT_RECT = (700, 380, 1220, 470)
 # THE `Uninitialized` LINE UNDER THE DISK'S NAME, in Disk Utility's detail header.
 # MEASURED on this cluster's own full-screen frames: the line is x 370..452, y 140..158, and it
 # is what tells the sparse raw disk apart from OpenCore's boot.img (`GUID Partition Map`).
-UNINITIALIZED_RECT = (370, 140, 452, 158)
+# = MEASURED: `Uninitialized` IS y 141..147 ON THIS LEG'S OWN REFERENCE =============
+#
+# The rectangle here was `(370,140,452,158)`: on the right word but with four blank rows below it,
+# which is most of why its margin over the title was so thin. MEASURED on the reference picture this
+# leg compares against:
+#
+#     y 112..129   `Apple Inc. VirtIO Block Media`   x 371..691
+#     y 141..147   `Uninitialized`                   x 372..443
+#
+# The title is the SAME for every disk in the list; only this second line differs. 26's rectangle was
+# measuring the title instead of the word and erased a 268 MB disk instead of the 128 GiB one (run
+# 46791297456), so the boundary between the two lines is the thing this rectangle must not cross.
+UNINITIALIZED_RECT = (370, 141, 452, 148)
 PAGE_THRESHOLD = 0.01
 PIXEL_THRESHOLD = 0.15
 
