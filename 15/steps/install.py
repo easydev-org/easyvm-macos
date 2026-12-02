@@ -566,28 +566,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.click(*INSTALLER_LICENCE_AGREE)
         await asyncio.sleep(5 * SETTLE_SCALE)
         log_step("  agree in the sheet")
-        # = THE SHEET IS FOUND, NOT ASSUMED, BECAUSE IT MOVES WITH THE WINDOW =============
-        #
-        # MEASURED on this family's own frames, four runs apart, the same sheet was drawn at
-        #
-        #     15, runs 46731843204 and 46740791126   Disagree x 846..955, Agree x 964..1073, y 509..536
-        #     26, this cluster's own guest            Disagree x 880..965, Agree x 1000..1075, y 515..536
-        #
-        # - the same installer, the same release of it, and the buttons ten to thirty pixels apart.
-        # A constant cannot be right for both, and `(959, 469)` - inherited from the walk - was right
-        # for neither: it is in the gap BETWEEN the two buttons and 40 px above their row.
-        #
-        # So the pair is FOUND in the frame about to be pressed (`place.sheet_agree` matches the
-        # signature of two similar-width buttons a few pixels apart, which nothing else on these
-        # pages is), and the constant is only the fallback for a frame where the sheet is not drawn.
-        frame = await vm.screenshot()
-        point = await asyncio.to_thread(place.sheet_agree, frame)
-        if point is not None:
-            log_step("  agree in the sheet", "found the buttons at (%d,%d)" % point)
-            await vm.click(*point)
-        else:
-            log_step("  agree in the sheet", "no button pair found; pressing the recorded point")
-            await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
+        await vm.click(*INSTALLER_LICENCE_SHEET_AGREE)
         await asyncio.sleep(10 * SETTLE_SCALE)
         log_step("  choose the destination card, then Continue")
         await vm.click(*INSTALLER_DESTINATION_CARD)
