@@ -618,6 +618,35 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(5 * SETTLE_SCALE)
         await vm.click(*INSTALLER_DESTINATION_CONTINUE)
         await asyncio.sleep(10 * SETTLE_SCALE)
+        # = AND THE PAGE MUST HAVE MOVED, OR THE PRESS DID NOT LAND ======================
+        #
+        # MEASURED on the two macos-26 runs that differ, by their own OCR of the same stage:
+        #
+        #     run 44b73aa  (installed 39647 MiB)   "... macos tahoe |  | macos tahoe"
+        #     run 1abd2c5  (never installed)       "... macos tahoe |  | select th"
+        #
+        # `select th` is `Select the disk where you want to install macOS.` - the page this code just
+        # tried to leave. The press was aimed inside the card (measured: card x 839..922, y 529..656;
+        # press at 880,588) and the page did not take it, and the leg then waited sixty-three minutes
+        # for an install that had never been asked to start.
+        #
+        # A card is a rounded rectangle ~150x170 and only this page draws one, so the answer to "did
+        # it move" is the card count, not a guess. Two presses, because a press swallowed while the
+        # card was still drawing is the one cause measured for this.
+        # TWO CARDS IS THE TEST, NOT "A CARD". The install's own progress page draws ONE disk, and
+        # its button is `Cancel` - MEASURED on the recording of run 46738155109, which sampled
+        # through the whole copy. A check written as "a card is still there" would fire on every
+        # frame of a working install and throw it away.
+        for attempt in range(2):
+            frame = await vm.screenshot()
+            cards = await asyncio.to_thread(place.disk_cards, frame)
+            if len(cards) < 2:
+                break
+            log_step("  still on the destination page (%d cards); choosing it again" % len(cards))
+            await vm.click(*cards[0])
+            await asyncio.sleep(4 * SETTLE_SCALE)
+            await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+            await asyncio.sleep(8 * SETTLE_SCALE)
 
 
         # = 7 - THE COPY RUNS, and this stage ends at the SETUP ASSISTANT. =================

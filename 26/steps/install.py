@@ -430,6 +430,33 @@ async def copy_with_nudge(step, vm: AsyncEasyVM) -> None:
         #
         # The sheet it was written for has no reference picture in this leg, so there is nothing to
         # compare; and no run of this leg has ever needed it. Removed rather than guessed at.
+        # = THE ONE PAGE THAT MEANS "THE PRESS DID NOT LAND", AND IT SAYS SO IN WORDS ====
+        #
+        # MEASURED, the two runs that differ, on their own OCR of the same minute of the same stage:
+        #
+        #     run 44b73aa  (installed, 39647 MiB)   "... macos tahoe |  | macos tahoe"
+        #     run 1abd2c5  (never installed)        "... macos tahoe |  | select th"
+        #
+        # `select th` is `Select the disk where you want to install macOS.` - the DESTINATION PAGE.
+        # Both runs pressed it at the same coordinates, and the frames measured earlier put that press
+        # inside `Macintosh HD`'s own picture (card x 839..922, y 529..656; the press at 880,588), so
+        # the press was aimed correctly and the page simply did not take it. Whatever the cause - a
+        # press swallowed while the card was still drawing - this loop can now SEE it, because the
+        # page names itself, and doing nothing about it burned sixty-three minutes of a run.
+        #
+        # So the card is chosen again, from the picture, and the button pressed again.
+        if "select" in words and ("disk" in words or "install" in words):
+            step.note("minute %.1f: the guest is back on the destination page - the card press did "
+                      "not take; choosing it again" % (elapsed / 60.0))
+            frame = await vm.screenshot()
+            cards = await asyncio.to_thread(place.disk_cards, frame)
+            card = cards[0] if cards else INSTALLER_DESTINATION_CARD
+            step.note("  %d card(s) on screen; pressing (%d,%d)" % (len(cards), card[0], card[1]))
+            await vm.click(*card)
+            await asyncio.sleep(5 * SETTLE_SCALE)
+            await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+            await asyncio.sleep(10 * SETTLE_SCALE)
+            continue
         elapsed = _time.monotonic() - started
         if not nudged and elapsed >= NUDGE_AFTER:
             nudged = True
@@ -760,6 +787,35 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(5 * SETTLE_SCALE)
         await vm.click(*INSTALLER_DESTINATION_CONTINUE)
         await asyncio.sleep(10 * SETTLE_SCALE)
+        # = AND THE PAGE MUST HAVE MOVED, OR THE PRESS DID NOT LAND ======================
+        #
+        # MEASURED on the two macos-26 runs that differ, by their own OCR of the same stage:
+        #
+        #     run 44b73aa  (installed 39647 MiB)   "... macos tahoe |  | macos tahoe"
+        #     run 1abd2c5  (never installed)       "... macos tahoe |  | select th"
+        #
+        # `select th` is `Select the disk where you want to install macOS.` - the page this code just
+        # tried to leave. The press was aimed inside the card (measured: card x 839..922, y 529..656;
+        # press at 880,588) and the page did not take it, and the leg then waited sixty-three minutes
+        # for an install that had never been asked to start.
+        #
+        # A card is a rounded rectangle ~150x170 and only this page draws one, so the answer to "did
+        # it move" is the card count, not a guess. Two presses, because a press swallowed while the
+        # card was still drawing is the one cause measured for this.
+        # TWO CARDS IS THE TEST, NOT "A CARD". The install's own progress page draws ONE disk, and
+        # its button is `Cancel` - MEASURED on the recording of run 46738155109, which sampled
+        # through the whole copy. A check written as "a card is still there" would fire on every
+        # frame of a working install and throw it away.
+        for attempt in range(2):
+            frame = await vm.screenshot()
+            cards = await asyncio.to_thread(place.disk_cards, frame)
+            if len(cards) < 2:
+                break
+            log_step("  still on the destination page (%d cards); choosing it again" % len(cards))
+            await vm.click(*cards[0])
+            await asyncio.sleep(4 * SETTLE_SCALE)
+            await vm.click(*INSTALLER_DESTINATION_CONTINUE)
+            await asyncio.sleep(8 * SETTLE_SCALE)
 
 
         # = 7 - THE COPY RUNS, AND THIS INSTALLER GOES BLACK AND STAYS BLACK. ==============
