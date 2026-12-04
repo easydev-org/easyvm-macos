@@ -119,8 +119,23 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
-        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
-        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+        # = USER-NET, NOT TAP: RECOVERY'S OWN DHCP IS THE UNKNOWN, USER-NET'S IS NOT =====
+        #
+        # MEASURED on run 47321654496 (the first real-runner attempt): the guest booted and qemu
+        # stayed up for 48 minutes, but NOT ONE request reached the share (`0 bytes so far` the whole
+        # time). The local probe - under QEMU USER-NET - fetched every file and reached INSTALLING.
+        # The difference is the network: user-net hands the guest 10.0.2.15 and a host alias at
+        # 10.0.2.2 with no DHCP negotiation to get wrong; the tap path needs the guest to DHCP from
+        # dnsmasq, and Recovery's network bring-up evidently does not do that before our bootstrap's
+        # curl gives up. No prior macos leg proves Recovery networking under tap - the 15/26 legs
+        # click a GUI and never touch the network from Recovery - so this is not a regression, it is
+        # an untested path. User-net is the path that is measured to work.
+        #
+        # 10.0.2.2 IS THE DAEMON CONTAINER ITSELF under user-net, and the daemon's share listens on
+        # :8080 (all interfaces), so the guest reaches the share at http://10.0.2.2:8080/shared - the
+        # same URL the local probe used.
+        "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:47590-:47590",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=",
     ]
 
 
@@ -228,7 +243,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # run again - `patch_image` does that and raises if it cannot read its own work back. The
     # ORIGINAL image is left untouched: a failed install can be retried from the same `.dmg`.
     patched = work / "recovery-patched.dmg"
-    share_base = os.environ.get("EASYVM_SHARE_BASE") or "http://172.30.0.1:8080/shared"
+    share_base = os.environ.get("EASYVM_SHARE_BASE") or "http://10.0.2.2:8080/shared"
     log_step("patch the recovery image", "fetch from %s" % share_base)
     await asyncio.to_thread(patch_image, str(recovery), share_base.rstrip("/"))
 
