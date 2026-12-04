@@ -124,3 +124,37 @@ recovery 镜像本身：一个是 easydiskbake 打包的完整 recovery，一个
 - easydev-org/easyvm#17：被取消的 stage-python walkthrough 不停止，qemu 存活，占住 concurrency
   lock 到 timeout 结束。（临时把它降到 90 分钟，并换 concurrency group 绕过卡住的 run。）
 - easydev-org/easyfsmod#1：把 Recovery 当 APFS appliance、用 agent 编辑盘的方案（编辑模式）。
+
+## 2026-12-04 深夜实测：关键事实（都通过 Recovery 自带 Terminal 在活的系统上确认）
+
+1. **`/etc/rc.cdrom.sh` 存在于运行的 Recovery**（`ls /etc` 可见；`head` 显示原始内容）。
+   之前"不存在"是 QMP 键盘空格键失效导致命令粘连的假象。
+
+2. **Recovery 的网络完全正常**：
+   - `ifconfig -a`: `en0 ... inet 10.0.2.15 ... status: active`（user-net）
+   - `ping -c1 10.0.2.2` → `64 bytes ... 0.0% packet loss`（能到 host）
+   - host 侧 `curl 127.0.0.1:8080` → 200
+   所以 virtio-net 驱动在 Recovery 里有，网络通。
+
+3. **patch 与引导的关系（同一台机器、同一参数、反复验证）**：
+   - 未修改 recovery.dmg → **进 Recovery 菜单**（亮度和 23.8）
+   - 用 `sh /tmp/m14.sh; ...`（跑完返回）patch → **停在 Apple logo**（亮度 0.6）
+   - 用 `exec sh /tmp/m14.sh` patch → **同样停在 Apple logo**
+   - **把 patch 字节改回原始 → 又进菜单**
+   ⇒ **是 patch 的字节内容导致引导停住，不是写操作、不是参数、不是网络。**
+
+4. 停在 logo 时按 ⌥⌘T（Terminal 快捷键）无任何反应 ⇒ 那个状态下没有可交互的 Recovery UI
+   在响应（符合"recoveryosd 被 exec 替换/或早期流程被改坏"）。
+
+## 尚未确定的一步
+
+patch 同一段 `rc.cdrom.sh` 头部：dockur 的镜像能工作，我们的 Apple BaseSystem.dmg 却停住。
+下一步要分清是——
+- (a) 改了 rc.cdrom.sh 破坏了某个早期签名/校验（Apple BaseSystem 是 signed APFS），还是
+- (b) 替换内容本身让 rc.cdrom.sh（作为 recoveryosd job）在早期就退出，连 launchd 的
+  其余 job 都没起来。
+
+判别方法：让 bootstrap **只执行一条无害命令然后 `exec` 一个绝对存在的、会打印到屏幕的东西**
+（例如直接 `exec /bin/sleep 100000`，看它是否「停在 logo」= 说明 exec 生效但把 boot 卡住；
+或者 `exec /usr/libexec/recoveryosd` 保持原生，看是否进菜单 = 说明只要 rc.cdrom 的剩余部分
+不跑、且 recoveryosd 照常，就能进 UI）。这是下一步，不需要再盲调 CPU/USB/网络。
