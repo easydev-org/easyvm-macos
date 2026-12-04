@@ -93,13 +93,23 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-drive", "if=pflash,format=raw,file=macos.vars",
         "-drive", "file=boot.img,format=raw,if=none,id=oc",
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        # = THE xHCI CONTROLLER MUST COME BEFORE ANY DEVICE ON ITS BUS ==================
+        #
+        # MEASURED on run 47320186998: qemu exited with
+        #
+        #     -device usb-storage,bus=xhci.0,drive=rec: Bus 'xhci.0' not found
+        #
+        # because the `usb-storage` that carries the recovery image was declared BEFORE the
+        # `qemu-xhci,id=xhci` that creates `xhci.0`. QEMU resolves a device's bus at the point it is
+        # declared, so the controller has to exist first. The local probe used a boot script whose
+        # order differed, which is why this never showed up until the leg ran on the real runner.
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
         "-device", "usb-storage,bus=xhci.0,drive=rec",
         "-drive", "file=disk.raw,if=none,format=raw,id=target",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
-        "-device", "qemu-xhci,id=xhci",
-        "-device", "usb-tablet,bus=xhci.0",
-        "-device", "usb-kbd,bus=xhci.0",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
