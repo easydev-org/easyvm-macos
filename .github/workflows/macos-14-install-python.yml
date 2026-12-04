@@ -118,6 +118,6 @@ jobs:
             "out": "macos14.raw",
             "publish": "macos14",
             "seed": "",
-            "timeout": 300
+            "timeout": 90
           }
         ]
