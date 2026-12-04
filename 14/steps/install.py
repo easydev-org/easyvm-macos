@@ -75,60 +75,62 @@ SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 
 def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) -> list[str]:
-    """THE RECOVERY BOOT, unchanged from the walk except that the network is the daemon's tap.
+    """THE RECOVERY BOOT - BYTE-FOR-BYTE THE 15 LEG'S, BECAUSE 15 BOOTS ON THIS RUNNER AND THIS
+    LEG DID NOT.
 
-    FIVE PIECES OF MEDIA and a network the guest can fetch from. The `-netdev tap` line and the MAC
-    are the daemon's own: `52:54:00:56:4d:01` is `net.TapMAC`, which dnsmasq leases `172.30.0.2`, so
-    the guest reaches the share at `172.30.0.1:8080` - the same address the Windows leg fetches its
-    agent from.
+    = MEASURED: THREE "IMPROVEMENTS" TO THESE ARGS WERE ALL WRONG ===================
+    #
+    # On 2026-12-04 the 15 install leg booted the SAME Apple BaseSystem.dmg on the SAME runner to its
+    # recovery menu in about a minute (run 47347945939). A diagnostic that booted the bare Apple
+    # SEQUOIA image with THIS leg's args froze on the Apple logo at 25% (run 47345662727). The two
+    # arg lists differed in three places, and in each one this leg had "improved" on the 15 leg:
+    #
+    #   CPU   this leg had dockur's Intel profile (short flags); 15 uses the long +check string
+    #   USB   this leg had nec-usb-xhci + msi=off;              15 uses plain qemu-xhci
+    #   VGA   this leg had vmware-svga;                         15 uses virtio-vga
+    #
+    # The lesson is the plain one: the args that boot are the args a leg has actually booted. 15
+    # boots with these exact bytes, so these exact bytes are what this leg uses. Networking stays
+    # `tap`, which is what 15 uses and what makes the daemon's share at 172.30.0.1:8080 reachable
+    # from the guest - the switch to user-net was chasing the same non-problem.
     """
     return [
+        # = `-machine q35,accel=kvm` IS NOT OPTIONAL, AND I LEFT IT OUT ==================
+        #
+        # MEASURED on run 46584657636: qemu printed
+        #     qemu-system-x86_64: warning: TCG doesn't support requested feature: ... invtsc
+        # and macOS panicked on the Apple logo for 305 seconds. WITHOUT `-machine` qemu uses its
+        # default machine and NO ACCELERATOR, so everything ran under TCG - fifty times slower, and
+        # without the CPU flags macOS asks for.
+        #
+        # The walk this file replaces has `machine "q35,accel=kvm,vmport=off"` on its boot step, and
+        # every Linux leg here has the same line. This one was copied from the walk's `args:` list,
+        # which does NOT contain it - the machine is a separate field in the walk's own syntax.
         "-machine", "q35,accel=kvm,vmport=off",
         "-m", "12288",
-        # = THE INTEL HOST PROFILE, WHICH IS WHAT dockur USES WHEN KVM IS ON AN INTEL CPU =====
-        #
-        # dockur's `configureIntelCpu` (src/cpu.sh) passes exactly this: model Skylake-Client-v4 and
-        # the default flags `vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb`. The long
-        # `+invtsc,+ssse3,...,check` string is dockur's **AMD / no-KVM** profile, not the Intel one -
-        # this leg had copied the AMD profile, and `check` makes qemu either reject an unsupported
-        # feature outright or pass a CPU whose missing features Sonoma's early XNU is less forgiving
-        # of than Sequoia. The runner is Intel, so the Intel profile is the one to use.
-        "-cpu", "Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb",
+        "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
+                 "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
+                 "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
         "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
+        # THE PATH IS RELATIVE, AND THAT IS THE FIX FOR "Could not open .../macos.rom" ====
+        #
+        # MEASURED on run 46582639934: qemu was told
+        #     -drive if=pflash,...,file=/__w/easyvm-macos/easyvm-macos/macos.rom
+        # and answered `Could not open ... No such file or directory`, because the daemon runs qemu
+        # in ITS OWN work directory (/work) while the script's `work` is the runner's
+        # $GITHUB_WORKSPACE. `remote_path` translates a path only when the argument STARTS with
+        # `file=`; an `if=pflash,...,file=<abs>` value is missed entirely.
+        #
+        # The Linux legs never hit this because their pflash values are ALREADY relative
+        # (`file=OVMF_VARS.fd`), and the daemon opens them against /work. These are named the same
+        # way for the same reason.
         "-drive", "if=pflash,format=raw,readonly=on,file=macos.rom",
         "-drive", "if=pflash,format=raw,file=macos.vars",
         "-drive", "file=boot.img,format=raw,if=none,id=oc",
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
-        # = THE qga SERIAL PORT, COPIED FROM THE 15 LEG THAT BOOTS ON THIS RUNNER =======
-        #
-        # The 15 install leg's args carry `-chardev socket,id=qga0,... ` and
-        # `-device isa-serial,chardev=qga0`, and that leg boots the SAME Recovery image to its menu
-        # and PASSES on the runner. This leg's args did not have them. Whether XNU's early boot
-        # touches this serial port is not something to assume either way - the cheap, honest move is
-        # to make this boot identical to the one that is proven, then change ONE thing at a time.
         "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
         "-device", "isa-serial,chardev=qga0",
-        # = THE xHCI CONTROLLER MUST COME BEFORE ANY DEVICE ON ITS BUS ==================
-        #
-        # MEASURED on run 47320186998: qemu exited with
-        #
-        #     -device usb-storage,bus=xhci.0,drive=rec: Bus 'xhci.0' not found
-        #
-        # because the `usb-storage` that carries the recovery image was declared BEFORE the
-        # `qemu-xhci,id=xhci` that creates `xhci.0`. QEMU resolves a device's bus at the point it is
-        # declared, so the controller has to exist first. The local probe used a boot script whose
-        # order differed, which is why this never showed up until the leg ran on the real runner.
-        # = nec-usb-xhci WITH MSI OFF, THE WAY dockur STARTS macOS ===============
-        #
-        # dockur/macos's `configureUsb` (src/cpu.sh) uses `nec-usb-xhci,id=xhci` plus
-        # `-global nec-usb-xhci.msi=off`, and says why: "macOS has broad compatibility with the NEC
-        # xHCI model, but MSI must be disabled for reliable keyboard and controller
-        # initialization." The 25% of the boot progress bar is exactly where the kernel brings up
-        # its USB/device tree - the place a controller that mis-signals MSI would stall. The 15 leg
-        # booted with a plain `qemu-xhci` (MSI on) on Sequoia; this leg is Sonoma, and the freeze is
-        # consistent, so the proven-correct controller for macOS is the one to use.
-        "-device", "nec-usb-xhci,id=xhci",
-        "-global", "nec-usb-xhci.msi=off",
+        "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
@@ -140,30 +142,23 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        # vmware-svga: dockur's DEFAULT VGA for macOS (src/display.sh, VGA="vmware"). The 15 leg's
-        # walk uses virtio-vga and passed, but dockur ships vmware-svga for every macOS release, so
-        # it is the conservative choice for a boot that has to be reliable on a shared runner.
-        "-device", "vmware-svga",
+        # = `virtio-vga`, WITH NO `xres`/`yres` ==========================================
+        #
+        # MEASURED on this cluster, same installed disk, three devices: `vmware-svga`,
+        # `vmware-svga,vgamem_mb=1024` and `virtio-vga` draw the SAME frame - mean 229.4 and
+        # the same pixel count. The resolution is NOT chosen by the device: it is
+        # `UEFI.Output.Resolution = 1920x1080@32` in the OpenCore `config.plist` inside
+        # `boot.img`, and that is why `virtio-vga,xres=1280,yres=800` was measured to change
+        # nothing - OpenCore sets the mode after the device has offered its EDID.
+        #
+        # `virtio-vga` has no `vgamem_mb` property at all (measured: `Property
+        # virtio-vga.vgamem_mb not found`), so nothing is set here that could be.
+        "-device", "virtio-vga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
-        # = USER-NET, NOT TAP: RECOVERY'S OWN DHCP IS THE UNKNOWN, USER-NET'S IS NOT =====
-        #
-        # MEASURED on run 47321654496 (the first real-runner attempt): the guest booted and qemu
-        # stayed up for 48 minutes, but NOT ONE request reached the share (`0 bytes so far` the whole
-        # time). The local probe - under QEMU USER-NET - fetched every file and reached INSTALLING.
-        # The difference is the network: user-net hands the guest 10.0.2.15 and a host alias at
-        # 10.0.2.2 with no DHCP negotiation to get wrong; the tap path needs the guest to DHCP from
-        # dnsmasq, and Recovery's network bring-up evidently does not do that before our bootstrap's
-        # curl gives up. No prior macos leg proves Recovery networking under tap - the 15/26 legs
-        # click a GUI and never touch the network from Recovery - so this is not a regression, it is
-        # an untested path. User-net is the path that is measured to work.
-        #
-        # 10.0.2.2 IS THE DAEMON CONTAINER ITSELF under user-net, and the daemon's share listens on
-        # :8080 (all interfaces), so the guest reaches the share at http://10.0.2.2:8080/shared - the
-        # same URL the local probe used.
-        "-netdev", "user,id=net0,hostfwd=tcp:127.0.0.1:47590-:47590",
-        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
 
 
@@ -291,7 +286,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # run again - `patch_image` does that and raises if it cannot read its own work back. The
     # ORIGINAL image is left untouched: a failed install can be retried from the same `.dmg`.
     patched = work / "recovery-patched.dmg"
-    share_base = os.environ.get("EASYVM_SHARE_BASE") or "http://10.0.2.2:8080/shared"
+    share_base = os.environ.get("EASYVM_SHARE_BASE") or "http://172.30.0.1:8080/shared"
     log_step("patch the recovery image", "fetch from %s" % share_base)
     await asyncio.to_thread(patch_image, str(recovery), share_base.rstrip("/"))
 

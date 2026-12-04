@@ -108,7 +108,7 @@ jobs:
             "name": "macos-14-diag-boot",
             "script": "14/steps/diag-boot.py",
             "assets": {
-              "recovery.dmg": "macos-recovery-sequoia",
+              "recovery.dmg": "macos-recovery-sonoma",
               "boot.img": "macos-firmware-15-boot",
               "macos.rom": "macos-firmware-15-rom",
               "macos.vars": "macos-firmware-15-vars",
