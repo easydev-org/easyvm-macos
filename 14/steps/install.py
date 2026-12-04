@@ -93,6 +93,15 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-drive", "if=pflash,format=raw,file=macos.vars",
         "-drive", "file=boot.img,format=raw,if=none,id=oc",
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        # = THE qga SERIAL PORT, COPIED FROM THE 15 LEG THAT BOOTS ON THIS RUNNER =======
+        #
+        # The 15 install leg's args carry `-chardev socket,id=qga0,... ` and
+        # `-device isa-serial,chardev=qga0`, and that leg boots the SAME Recovery image to its menu
+        # and PASSES on the runner. This leg's args did not have them. Whether XNU's early boot
+        # touches this serial port is not something to assume either way - the cheap, honest move is
+        # to make this boot identical to the one that is proven, then change ONE thing at a time.
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "isa-serial,chardev=qga0",
         # = THE xHCI CONTROLLER MUST COME BEFORE ANY DEVICE ON ITS BUS ==================
         #
         # MEASURED on run 47320186998: qemu exited with
@@ -115,15 +124,8 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        # = vmware-svga, THE DEVICE THE WORKING 15 SETUP LEG BOOTS RECOVERY WITH =========
-        #
-        # MEASURED on run 47330430162: with `virtio-vga` the guest froze on the Apple logo at ~25%
-        # of the progress bar for the whole 20 minutes - the last frame of install.mp4 is exactly
-        # that - and rc.cdrom.sh never ran, so the share stayed empty. The 15 leg's `setup.walk`
-        # boots the SAME recovery image to its menu with `vmware-svga`. `virtio-vga` was chosen here
-        # from a resolution measurement taken on the INSTALLED disk, which says nothing about whether
-        # the Recovery ramdisk's early XNU boot is stable on it. Match the leg that is proven.
-        "-device", "vmware-svga",
+        # virtio-vga, THE DEVICE THE 15 INSTALL LEG BOOTS RECOVERY WITH AND PASSES ON THIS RUNNER.
+        "-device", "virtio-vga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
