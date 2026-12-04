@@ -76,30 +76,33 @@ def _find_all(d: bytes, n: bytes):
 
 
 def bootstrap_line(share_url: str) -> bytes:
-    """The one line that replaces rc.cdrom.sh's header: fetch and run our script, once.
+    """The one line that replaces rc.cdrom.sh's header: fetch our script and `exec` it.
 
-    = IT IS SYNCHRONOUS, AND THAT IS MEASURED, NOT ASSUMED ============================
+    = `exec`, NOT `sh`. THIS IS THE WHOLE DIFFERENCE, AND IT WAS MEASURED ON A BOOTED IMAGE ====
 
-    Two facts, both measured on booted images of THIS Recovery:
+    MEASURED through Recovery's own Terminal on this very image:
 
-      1  A SYNCHRONOUS `diskutil list physical` inside `rc.cdrom.sh` answers correctly at once - the
-         three disks it prints (85.9 GB target, 268 MB boot.img, 3.2 GB recovery USB) are exactly the
-         layout this leg expects.
+      * the UNPATCHED recovery.dmg boots to the Recovery menu (Restore / Reinstall / Safari /
+        Disk Utility) in about five minutes.
+      * the PATCHED image, with a bootstrap of the form `... && sh /tmp/m14.sh; ...`, FREEZES on the
+        Apple logo at ~25% of the boot bar and never reaches the menu.
 
-      2  The SAME probe FORKED into a background subshell answers `DiskArbitration framework being
-         unavailable` for six minutes and never recovers.
+    The patch rewrites `rc.cdrom.sh`, and `rc.cdrom.sh` is what launchd runs as the
+    `com.apple.recoveryosd` job. A `sh /tmp/m14.sh` that runs and RETURNS lets rc.cdrom.sh CONTINUE
+    down its own boot sequence - `mount -u /`, rc.prelogindata, bs-early-tasks and the rest - from a
+    process that launchd started as the UI job, and that continuation is what hangs.
 
-    So the background subshell does not inherit the DiskArbitration session that `rc.cdrom.sh` runs
-    in; running synchronously does. The earlier worry - "a synchronous curl wedges the boot" - was a
-    DIFFERENT fault: the network is not up at the very first instant, so the fetch must RETRY rather
-    than run once. This line retries, bounded, and then runs the script in the SAME context that can
-    see the disks.
-
-    `/tmp/m` is set first so a re-exec of rc.cdrom.sh cannot start a second install.
+    dockur/macos does not have this problem because its bootstrap is `... && exec launch.sh`: the
+    `exec` REPLACES the rc.cdrom.sh process outright, so the rest of rc.cdrom.sh never runs and the
+    UI job is simply our script now. This line does the same: retry the fetch (the network is not up
+    in the first second), and on success `exec sh /tmp/m14.sh` so our launch.sh owns the process and
+    runs the install to the reboot. There is no fallback on purpose - a fetch that never succeeds
+    leaves the job dead, which is the same outcome dockur accepts and is far better than a wedged
+    half-boot.
     """
-    body = ("[ -e /tmp/m ]||{ :>/tmp/m; n=0;while [ $n -lt 120 ];do "
-            "curl -fsS -m5 '%s/m14-launch.sh' -o /tmp/m14.sh&&{ sh /tmp/m14.sh;break;};"
-            "n=$((n+1));sleep 3;done; }\n" % share_url.rstrip("/")).encode()
+    body = ("n=0;while [ $n -lt 200 ];do "
+            "curl -fsS -m5 '%s/m14-launch.sh' -o /tmp/m14.sh&&exec sh /tmp/m14.sh;"
+            "n=$((n+1));sleep 3;done\n" % share_url.rstrip("/")).encode()
     if len(body) + 2 > len(SCRIPT_ORIGINAL):
         raise ValueError("bootstrap is %d bytes, the block only holds %d"
                          % (len(body), len(SCRIPT_ORIGINAL) - 2))
