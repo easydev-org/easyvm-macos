@@ -85,9 +85,15 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-m", "12288",
-        "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
-                 "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
-                 "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
+        # = THE INTEL HOST PROFILE, WHICH IS WHAT dockur USES WHEN KVM IS ON AN INTEL CPU =====
+        #
+        # dockur's `configureIntelCpu` (src/cpu.sh) passes exactly this: model Skylake-Client-v4 and
+        # the default flags `vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb`. The long
+        # `+invtsc,+ssse3,...,check` string is dockur's **AMD / no-KVM** profile, not the Intel one -
+        # this leg had copied the AMD profile, and `check` makes qemu either reject an unsupported
+        # feature outright or pass a CPU whose missing features Sonoma's early XNU is less forgiving
+        # of than Sequoia. The runner is Intel, so the Intel profile is the one to use.
+        "-cpu", "Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb",
         "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
         "-drive", "if=pflash,format=raw,readonly=on,file=macos.rom",
         "-drive", "if=pflash,format=raw,file=macos.vars",
@@ -112,7 +118,17 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         # `qemu-xhci,id=xhci` that creates `xhci.0`. QEMU resolves a device's bus at the point it is
         # declared, so the controller has to exist first. The local probe used a boot script whose
         # order differed, which is why this never showed up until the leg ran on the real runner.
-        "-device", "qemu-xhci,id=xhci",
+        # = nec-usb-xhci WITH MSI OFF, THE WAY dockur STARTS macOS ===============
+        #
+        # dockur/macos's `configureUsb` (src/cpu.sh) uses `nec-usb-xhci,id=xhci` plus
+        # `-global nec-usb-xhci.msi=off`, and says why: "macOS has broad compatibility with the NEC
+        # xHCI model, but MSI must be disabled for reliable keyboard and controller
+        # initialization." The 25% of the boot progress bar is exactly where the kernel brings up
+        # its USB/device tree - the place a controller that mis-signals MSI would stall. The 15 leg
+        # booted with a plain `qemu-xhci` (MSI on) on Sequoia; this leg is Sonoma, and the freeze is
+        # consistent, so the proven-correct controller for macOS is the one to use.
+        "-device", "nec-usb-xhci,id=xhci",
+        "-global", "nec-usb-xhci.msi=off",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
@@ -124,8 +140,10 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        # virtio-vga, THE DEVICE THE 15 INSTALL LEG BOOTS RECOVERY WITH AND PASSES ON THIS RUNNER.
-        "-device", "virtio-vga",
+        # vmware-svga: dockur's DEFAULT VGA for macOS (src/display.sh, VGA="vmware"). The 15 leg's
+        # walk uses virtio-vga and passed, but dockur ships vmware-svga for every macOS release, so
+        # it is the conservative choice for a boot that has to be reliable on a shared runner.
+        "-device", "vmware-svga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
