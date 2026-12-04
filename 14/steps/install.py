@@ -115,7 +115,15 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
         "-rtc", "base=utc",
         "-smbios", "type=2",
-        "-device", "virtio-vga",
+        # = vmware-svga, THE DEVICE THE WORKING 15 SETUP LEG BOOTS RECOVERY WITH =========
+        #
+        # MEASURED on run 47330430162: with `virtio-vga` the guest froze on the Apple logo at ~25%
+        # of the progress bar for the whole 20 minutes - the last frame of install.mp4 is exactly
+        # that - and rc.cdrom.sh never ran, so the share stayed empty. The 15 leg's `setup.walk`
+        # boots the SAME recovery image to its menu with `vmware-svga`. `virtio-vga` was chosen here
+        # from a resolution measurement taken on the INSTALLED disk, which says nothing about whether
+        # the Recovery ramdisk's early XNU boot is stable on it. Match the leg that is proven.
+        "-device", "vmware-svga",
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
