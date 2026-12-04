@@ -53,7 +53,7 @@ on:
         default: "v0.0.5-raw"
 
 concurrency:
-  group: macos-14-install-net2
+  group: macos-14-install-python
   cancel-in-progress: true
 
 permissions:
@@ -97,7 +97,7 @@ jobs:
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
       client_image_tag: ${{ inputs.client_image_tag }}
-      group: macos-14-install-net2
+      group: macos-14-install-python
       disks_repository: ${{ inputs.disks_repository }}
       disk_gb: "128"
       user: vmuser
