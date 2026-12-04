@@ -198,14 +198,34 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("staged %d share files" % len(payloads))
 
 
-async def wait_for_marker(vm: AsyncEasyVM, step, marker: str, *, poll: float = 15.0) -> str:
-    """Poll the share log until a line starts with `marker`, or the budget runs out."""
+async def wait_for_marker(vm: AsyncEasyVM, step, marker: str, *, poll: float = 15.0,
+                          silent_limit: float = 20 * 60) -> str:
+    """Poll the share log until a line starts with `marker`, or the budget runs out.
+
+    = A SHARE THAT NEVER SEES A BYTE IS A BROKEN CHANNEL, AND IT MUST SAY SO FAST ==========
+    #
+    # MEASURED on run 47321654496: the guest booted, qemu stayed up 48 minutes, and the share log
+    # said `0 bytes so far` the entire time - the bootstrap's curl never reached the daemon. Waiting
+    # the full 240-minute budget for a channel that has shown NO traffic is a run that burns four
+    # hours to say "nothing arrived", and it also makes the job hard to cancel (the qemu keeps the
+    # step alive). So an EMPTY log for `silent_limit` is treated as a failed channel with a message
+    # that names it, while a log that HAS bytes is allowed the whole budget (the copy is slow but
+    # demonstrably working).
+    """
+    start = asyncio.get_event_loop().time()
     seen = ""
     while True:
         seen = await read_share_file(vm, "m14.log")
         if any(line.strip().startswith(marker) for line in seen.splitlines()):
             return seen
+        elapsed = asyncio.get_event_loop().time() - start
         step.note("waiting for %r in the share log (%d bytes so far)" % (marker, len(seen)))
+        if not seen and elapsed > silent_limit:
+            raise SystemExit(
+                "the share log is EMPTY after %d minutes - the guest never reached the share at all "
+                "(the bootstrap's curl did not get through). This is a network/reachability fault, "
+                "not a slow install: check the -netdev in install_args and the share URL against the "
+                "one the local probe used." % int(elapsed // 60))
         await asyncio.sleep(poll)
 
 
