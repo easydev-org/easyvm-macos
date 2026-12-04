@@ -199,6 +199,7 @@ jobs:
         # matching entry in that table is a tag nothing resolves to.
         include:
           - tag: macos-recovery-sequoia
+          - tag: macos-recovery-sonoma
           - tag: macos-recovery-tahoe
     # THE EVENT CHECK IS NOT DECORATION: an `inputs.` value is EMPTY on any event that is not a
     # dispatch, so `inputs.which == ''` alone is FALSE on a push and the job is skipped while the run
@@ -207,7 +208,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: SONOMA comes from Apple, not from a package we mirrored
+        # = WHY THIS ONE ROW IS DIFFERENT =============================================
+        #
+        # `macos-recovery-sonoma` has no upstream in `easydiskbake` - the image is Apple's, and the
+        # `scripts/fetch-recovery.py` in this repository already knows how to ask for it (three
+        # requests to osrecovery.apple.com, keyed by Sonoma's board id). Every other row is a COPY
+        # of an image that publisher has already built; this one IS the source.
+        #
+        # THE DOWNLOAD MUST NOT GO THROUGH THE EGRESS PROXY: that proxy returns at most 1 MiB per
+        # response, so a proxied fetch is a 1 MiB "success" of a 753 MiB image. `fetch-recovery.py`
+        # refuses to run with a proxy variable set, for exactly this reason.
+        if: matrix.tag == 'macos-recovery-sonoma'
+        run: |
+          set -eu
+          unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY || true
+          mkdir -p "$RUNNER_TEMP/recovery"
+          python3 scripts/fetch-recovery.py --release sonoma \
+            --out "$RUNNER_TEMP/recovery/${{ matrix.tag }}"
+          ls -l "$RUNNER_TEMP/recovery/${{ matrix.tag }}"
+
       - name: pull the published image
+        if: matrix.tag != 'macos-recovery-sonoma'
         # THE SOURCE IS THE PUBLISHER'S OWN PACKAGE, which is public - but every tag this build
         # consumes then lives in this repository, and the asset layer has ONE place to look.
         #
@@ -468,3 +490,47 @@ jobs:
           repository: ${{ inputs.disks_repository || github.repository }}
           token: ${{ github.token }}
           check-name: macos-firmware-${{ matrix.release }}-vars
+
+  # = THE macOS AGENT, MIRRORED FROM ITS RELEASE INTO THIS REPOSITORY'S PACKAGE =========
+  #
+  # `easyvm-agent` publishes one static binary per platform on a GitHub release. This job copies the
+  # Darwin/amd64 build into THIS package under one tag, because every stage in this repository is
+  # written to fetch from ghcr and never from the open internet - the same rule the Windows agent
+  # follows (`easyvm-windows:easyvm-agent-windows`). A leg that read a release URL instead would be
+  # the one stage with a different source, which is how a mirror quietly stops matching.
+  #
+  # ONE TAG IS ONE FILE: `macos-asset-easyvm-agent` holds `easyvm-agent-macos-amd64`, the binary the
+  # first boot installs as `/usr/local/bin/easyvm-agent`.
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+      checks: write
+    if: github.event_name != 'workflow_dispatch' || (inputs.which == '' && (inputs.group == 'all' || inputs.group == 'macos'))
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pull the Darwin/amd64 build from the agent's own release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/agent"
+          # THE VERSION IS PINNED, not `latest`: a replaced binary under a mutable tag is a guest
+          # that installs something other than what this workflow reviewed. Bump it deliberately.
+          gh release download v0.1.0 --repo easydev-org/easyvm-agent \
+            --pattern 'easyvm-agent-darwin-amd64' -O "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
+          chmod +x "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
+          file "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
+          ls -l "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
+
+      - name: push it as one file under one tag
+        uses: easydev-org/easyactions/oci-push@main
+        with:
+          path: ${{ runner.temp }}/agent/easyvm-agent-macos-amd64
+          tag: macos-asset-easyvm-agent
+          repository: ${{ inputs.disks_repository || github.repository }}
+          token: ${{ github.token }}
+          check-name: macos-asset-easyvm-agent

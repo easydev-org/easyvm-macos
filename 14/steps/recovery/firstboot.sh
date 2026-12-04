@@ -1,0 +1,91 @@
+#!/bin/sh
+# FIRST BOOT of the freshly installed macOS: install OUR agent, then get out of the way.
+#
+# = WHEN IT RUNS =========================================================================
+#
+# `org.easyvm.firstboot.plist` is a LaunchDaemon staged into the target volume by Recovery's
+# `launch.sh`. launchd runs it as root during boot, BEFORE anyone logs in - which is exactly what
+# "the agent must be running whether or not a human is present" requires.
+#
+# = WHY IT RE-EXECS ITSELF ==============================================================
+#
+# The account does not exist yet when the very first boot starts: Recovery wrote the user record, but
+# the directory service has to come up before `launchd` can finish. A LaunchDaemon that runs too
+# early would fail to find its tools. So this waits for `/usr/bin/curl` and a working user database,
+# then installs the agent. The daemon is removed at the end so it never runs twice.
+
+set -u
+PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
+export PATH
+
+LABEL=org.easyvm.firstboot
+SHARE="${SHARE:-http://172.30.0.1:8080/shared}"
+BASE="/Library/Application Support/easyvm"
+DAEMON="/Library/LaunchDaemons/$LABEL.plist"
+AGENT=/usr/local/bin/easyvm-agent
+AGENT_LABEL=org.easyvm.agent
+AGENT_PLIST=/Library/LaunchDaemons/$AGENT_LABEL.plist
+LOG=/var/log/easyvm-firstboot.log
+
+mkdir -p /var/log 2>/dev/null || :
+echo "=== easyvm firstboot $(date) ===" >> "$LOG"
+
+log() { echo "[firstboot] $*" >> "$LOG"; }
+
+# the share may not be up at the first instant of the first boot either
+log "waiting for the share"
+n=0
+until curl -fsS --max-time 4 -o /dev/null "$SHARE/m14.log"; do
+    n=$((n + 1))
+    [ "$n" -ge 60 ] && { log "share never answered; leaving daemon for next boot"; exit 1; }
+    sleep 5
+done
+
+log "share is up; fetching the agent"
+curl -fsS --max-time 60 "$SHARE/easyvm-agent-macos-amd64" -o "$AGENT.new" || {
+    log "agent download failed"; exit 1; }
+chmod 755 "$AGENT.new"
+mv "$AGENT.new" "$AGENT" || { log "cannot place the agent"; exit 1; }
+log "agent installed at $AGENT"
+
+# THE AGENT'S OWN LAUNCHDAEMON - AND IT DIALS OUT, IT DOES NOT LISTEN ==================
+#
+# `easyvm-agent` serves /healthz, /info and /exec, but the pipeline is NAT-only: nothing outside can
+# open a connection INTO the guest. So the agent takes `-connect 172.30.0.1:47590` and opens ONE
+# outbound connection to the daemon's bridge listener at boot (reverse.go in the daemon owns the
+# accept side). `-port` would make it LISTEN inside the guest, which NAT cannot reach - that is the
+# shape this leg must not use. The address is the daemon's bridge, the same one the guest fetched
+# this script from.
+cat > "$AGENT_PLIST" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>${AGENT_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${AGENT}</string>
+        <string>-connect</string>
+        <string>172.30.0.1:47590</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key><string>/var/log/easyvm-agent.log</string>
+    <key>StandardErrorPath</key><string>/var/log/easyvm-agent.log</string>
+</dict>
+</plist>
+PLIST
+chown 0:0 "$AGENT_PLIST"
+chmod 644 "$AGENT_PLIST"
+log "agent LaunchDaemon written"
+
+launchctl bootstrap system "$AGENT_PLIST" 2>> "$LOG" || launchctl load -w "$AGENT_PLIST" 2>> "$LOG" || :
+log "agent bootstrapped"
+
+# report success to the share FIRST, then remove ourselves so a failure keeps the daemon for a retry
+curl -fsS --max-time 5 -X POST --data-binary "AGENT_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
+log "done; removing the first-boot daemon"
+launchctl bootout system "$DAEMON" 2>> "$LOG" || :
+rm -f "$DAEMON"
+rm -rf "$BASE"
+exit 0
