@@ -48,7 +48,13 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
 export PATH
 
 SHARE="${SHARE:-http://172.30.0.1:8080/shared}"
-LOG=/var/log/easyvm-install.log
+LOG=/tmp/easyvm-install.log
+# = /tmp, NOT /var/log: /var/log IS NOT GUARANTEED WRITABLE IN THIS RECOVERY ==========
+#
+# MEASURED: with `LOG=/var/log/...`, `exec >> "$LOG" 2>&1` at the top of this script can fail on a
+# read-only /var, which kills the whole script BEFORE it ever curls the share - which is exactly the
+# shape seen (guest up, network pingable, host share answers 200, and NOT ONE request arrives).
+# /tmp is a tmpfs in Recovery and is always writable, so the log goes there.
 STATE=/tmp/easyvm-install.state
 TARGET_NAME="Macintosh HD"
 TARGET_VOL="/Volumes/$TARGET_NAME"

@@ -158,3 +158,32 @@ patch 同一段 `rc.cdrom.sh` 头部：dockur 的镜像能工作，我们的 App
 （例如直接 `exec /bin/sleep 100000`，看它是否「停在 logo」= 说明 exec 生效但把 boot 卡住；
 或者 `exec /usr/libexec/recoveryosd` 保持原生，看是否进菜单 = 说明只要 rc.cdrom 的剩余部分
 不跑、且 recoveryosd 照常，就能进 UI）。这是下一步，不需要再盲调 CPU/USB/网络。
+
+## 2026-12-04 深夜（续）：rc.cdrom.sh 的真实角色（Terminal 实测）
+
+- `/etc/rc.cdrom`      是**断链** → `/usr/libexec/rc.script_wrapper`（该目标不存在）
+- `/usr/libexec/rc.cdrom`    **不存在**
+- `/etc/rc.cdrom.sh`    存在，1071 字节，是**真正被执行的脚本**，内容就是
+  `bs-early-tasks "$1"` + 我们 patch 的那段 `boot_mode` 注释块，然后结束。
+- `cat /etc/rc.cdrom.sh` 确认：那段 `launchd passes the "boot mode"` 注释**就在这个文件里**，
+  所以 patch 的**文件是对的**。
+
+### 为什么 patch 会让引导停在 logo
+
+这个 1071B 脚本是 launchd 的**早期 boot job**：它跑 `/usr/libexec/bs-early-tasks`，之后的 Recovery UI
+（recoveryosd）依赖它正常结束。把这段改成 `exec /bin/sleep` 或 `exec sh launch.sh` 都让它**永不结束**
+→ 依赖它的后续 job（含 UI）永不起 → 卡 Apple logo。这与实测完全一致：
+- pristine（脚本正常结束）→ UI 起来 → 菜单
+- patch 成 exec（脚本卡住）→ UI 不起 → logo
+- patch 改回原始 → 又能起
+
+### 因此正确的接入点不是"exec 掉这个脚本"，而是
+
+让 `bs-early-tasks` 等正常完成后，脚本**照常结束**，同时把 launch.sh 放到**不阻塞这个 job 结束**的位置：
+- 方案 A：脚本末尾 `( launch.sh & )` 后台起（但此前测过后台子进程里 diskutil 的 DiskArbitration 不可用，
+  需要在 launch.sh 里自己 `launchctl`/等待或改用它不依赖 DA 的方式）。
+- 方案 B：**不动 rc.cdrom.sh**，改在 launchd plist 层新增一个 `RunAtLoad` 的 job（或改 recoveryosd 的
+  Program 指向一个 wrapper：先 source 原 rc.cdrom.sh 再后台起 launch.sh）。这与 dockur 的 9p mount 时机等价。
+- 方案 C：像 dockur 一样，用 9p 在 rc.cdrom.sh 的**正常执行流里**（不 exec、不阻塞）触发安装。
+
+下一步应验证方案 A 或 B，并且必须保证 rc.cdrom.sh 本身能正常结束。

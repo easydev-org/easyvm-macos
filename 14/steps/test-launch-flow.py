@@ -106,7 +106,7 @@ def main() -> int:
         text = LAUNCH.read_text()
         text = text.replace('TARGET_VOL="/Volumes/$TARGET_NAME"',
                             'TARGET_VOL="%s"' % target)
-        text = text.replace('LOG=/var/log/easyvm-install.log', 'LOG=%s' % (t / "install.log"))
+        text = text.replace('LOG=/tmp/easyvm-install.log', 'LOG=%s' % (t / "install.log"))
         text = text.replace('SHARE="${SHARE:-http://172.30.0.1:8080/shared}"',
                             'SHARE="%s"' % (t / "share"))
         # launch.sh sets its own PATH; point it at the stubs so they are what it runs.
