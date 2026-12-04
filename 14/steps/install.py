@@ -56,7 +56,12 @@ from easyvm.progress import step as log_step
 STEPS = pathlib.Path(__file__).resolve().parent
 
 import sys as _sys
+# THE REPO ROOT (for `lib`) AND THIS STAGE'S OWN DIRECTORY (for `patch_recovery`). The runner
+# executes this file directly, so neither is on sys.path by default - MEASURED on the first GitHub
+# run: `ModuleNotFoundError: No module named 'patch_recovery'`. `STEPS` is inserted here, before the
+# import that needs it, rather than relying on the caller's PYTHONPATH.
 _sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+_sys.path.insert(0, str(STEPS))
 from lib import walk  # noqa: E402
 
 from patch_recovery import patch_image  # noqa: E402
