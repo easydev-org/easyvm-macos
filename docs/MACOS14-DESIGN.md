@@ -82,3 +82,45 @@ leg 拉 agent 同一个通道。Recovery 早期网络可达（实测 patched ima
 - 不做 GUI 点击 / OCR 页面判定
 - 不用 9p
 - 不改 easyvm-agent 的 Windows 服务化
+
+## 实测状态与当前阻塞（2026-12-04）
+
+### 已验证成立（本地 pod，user-net）
+
+完整链路跑到 **STAGED**：patch recovery → bootstrap 同步执行 → 拉脚本 → 选盘 →
+`diskutil eraseDisk` → `startosinstall` 复制到 28G → 收 SIGUSR1 → 写首启 payload
+（`.AppleSetupDone`/`.skipbuddy`/user.plist/kcpassword/loginwindow/firstboot daemon 全部 GET 并写入）。
+
+途中修掉五个真实 bug（都写进代码注释）：fork vs 同步、`--nointeraction` 不存在、
+`/private/etc` 未建、PlistBuddy 不能写空文件、`wait` 返回 138。
+
+### GitHub runner 上的阻塞
+
+在 `ubuntu-24.04` runner 上，**Sonoma 的 Apple BaseSystem.dmg 卡在 Apple logo 约 25% 进度条**，
+20 分钟不动（install.mp4 每帧相同）。`rc.cdrom.sh` 从不执行，所以 share 永远 0 字节。
+
+关键对比：
+- **15 的 Sequoia recovery（888MB，easydiskbake 构建）在同一 runner 上能正常引导到菜单**
+  （run 46822137392，1h9m success，前 ~2.5 分钟也是 `0.99 differs` 的 Apple logo，然后进菜单）。
+- **14 的 Sonoma（789MB，直接从 Apple BaseSystem.dmg 取）在同一 runner 上冻结在 25%。**
+
+两者的 qemu 参数已对齐（同为 `virtio-vga` + qga serial + 相同 CPU 行）。唯一差异是
+recovery 镜像本身：一个是 easydiskbake 打包的完整 recovery，一个是 Apple 的裸 BaseSystem.dmg。
+
+本地同一份 BaseSystem.dmg 能引导（且本地也偶发 25% 冻结），说明它"能引导但在这个 runner 上
+不稳定"。下一步方向（未做）：
+1. **用 easydiskbake 同款方式构建 `macos-recovery-sonoma`**（与 sequoia 一致的完整 recovery，
+   而非裸 BaseSystem.dmg），这是最可能解决 25% 冻结的路径。
+2. 或确认是否为嵌套 KVM 下 Sonoma 的 CPU 敏感性（本地 `-cpu ...check` 偶发，runner 无 check 仍冻结）。
+
+### 已发布的 tag（GitHub 产出，确认存在）
+
+- `macos-recovery-sonoma` = 789,568,598（Apple，`scripts/fetch-recovery.py`）
+- `macos-asset-easyvm-agent` = 5,258,208（easyvm-agent darwin-amd64，`artifacts-publish.yml` agent job）
+- `macos-firmware-15-{boot,rom,vars}` = 已有
+
+### 顺带发现并提的 issue
+
+- easydev-org/easyvm#17：被取消的 stage-python walkthrough 不停止，qemu 存活，占住 concurrency
+  lock 到 timeout 结束。（临时把它降到 90 分钟，并换 concurrency group 绕过卡住的 run。）
+- easydev-org/easyfsmod#1：把 Recovery 当 APFS appliance、用 agent 编辑盘的方案（编辑模式）。
