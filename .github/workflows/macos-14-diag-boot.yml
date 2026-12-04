@@ -1,4 +1,4 @@
-name: macos-14-diag-boot
+name: macos-14-diag-boot-seq
 
 # MACOS 14 (SONOMA) INSTALL AS A PYTHON WALKTHROUGH.
 #
@@ -53,7 +53,7 @@ on:
         default: "v0.0.5-raw"
 
 concurrency:
-  group: macos-14-diag-boot
+  group: macos-14-diag-boot-seq
   cancel-in-progress: true
 
 permissions:
@@ -97,7 +97,7 @@ jobs:
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
       client_image_tag: ${{ inputs.client_image_tag }}
-      group: macos-14-diag-boot
+      group: macos-14-diag-boot-seq
       disks_repository: ${{ inputs.disks_repository }}
       disk_gb: "128"
       user: vmuser
@@ -108,7 +108,7 @@ jobs:
             "name": "macos-14-diag-boot",
             "script": "14/steps/diag-boot.py",
             "assets": {
-              "recovery.dmg": "macos-recovery-sonoma",
+              "recovery.dmg": "macos-recovery-sequoia",
               "boot.img": "macos-firmware-15-boot",
               "macos.rom": "macos-firmware-15-rom",
               "macos.vars": "macos-firmware-15-vars",
