@@ -38,7 +38,17 @@ on:
         description: "the ghcr repository that holds the recovery image and the firmware"
         default: "easydev-org/easyvm-macos"
       daemon_image_tag:
-        default: "v0.0.5-rc"
+        # = rc5, NOT rc: THE SHARE CARRIES A 5 MiB AGENT BINARY ==========================
+        #
+        # MEASURED on run 47318667085: `v0.0.5-rc` (image built 2026-12-01) answers
+        #
+        #     HTTP 413: the body is larger than 1048576 bytes; the share holds scripts
+        #
+        # for the 5 MiB `easyvm-agent-macos-amd64`. The no-size-cap fix (`share: no size cap -
+        # stream to a temp file and rename`) landed AFTER that image was built. `v0.0.5-rc5`
+        # (2026-12-04) contains it. The other macos legs still default to `rc` because they only
+        # write small scripts to the share; this leg writes a binary.
+        default: "v0.0.5-rc5"
       client_image_tag:
         default: "v0.0.5-raw"
 
