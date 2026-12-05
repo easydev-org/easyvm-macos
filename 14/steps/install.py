@@ -234,6 +234,23 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     # an empty status file the guest appends to; read back locally by wait_for_marker.
     (share / "m14.log").write_text("")
 
+    # = THE TWO INSTALLER PACKAGES THE TARGET WILL RECEIVE ==============================
+    #
+    # MEASURED: loose `cp`/`touch` of `.AppleSetupDone`, the user record and kcpassword into the
+    # mounted target does NOT survive to first boot - the disk reaches the Setup Assistant with no
+    # admin and no agent, because `/private/var` is a firmlink into the APFS Data volume and a raw
+    # write lands on the wrong side of the volume group. dockur/macos installs these as real packages
+    # with `installer -pkg -target`, which knows the group, and that is why its install reaches a
+    # desktop. These are dockur's own MIT-licensed, prebuilt packages (vendored under
+    # recovery/pkg/), copied verbatim: building a valid flat xar on Linux would need `xar`, which the
+    # runner lacks, and these are the EXACT packages dockur's proven flow installs. Their admin is
+    # `admin/admin`, which is what this leg creates (EASYVM_ADMIN_USER/PASS default).
+    for pkg in ("skipsetup.pkg", "admin.pkg"):
+        src = STEPS / "recovery" / "pkg" / pkg
+        dst = share / pkg
+        await asyncio.to_thread(shutil.copyfile, src, dst)
+    log_step("staged installer packages", "skipsetup.pkg, admin.pkg (vendored from dockur/macos, MIT)")
+
     # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
     #
     # Recovery reads everything it needs off the 9p mount, so the files above go there. But the

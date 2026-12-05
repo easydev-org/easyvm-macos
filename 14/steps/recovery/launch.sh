@@ -256,72 +256,31 @@ say "target volume is mounted at $TARGET_VOL"
 # and writing the files.
 
 prepare_first_boot() {
-    # `.AppleSetupDone` - Setup Assistant sees it at the next boot and skips itself entirely.
-    mkdir -p "$TARGET_VOL/private/var/db" || { report "STAGE-FAIL mkdir db"; return 1; }
-    : > "$TARGET_VOL/private/var/db/.AppleSetupDone" || { report "STAGE-FAIL setupdone"; return 1; }
-    chown 0:0 "$TARGET_VOL/private/var/db/.AppleSetupDone" || { report "STAGE-FAIL chown setupdone"; return 1; }
-    chmod 644 "$TARGET_VOL/private/var/db/.AppleSetupDone" || { report "STAGE-FAIL chmod setupdone"; return 1; }
-
-    # `.skipbuddy` - the per-user first-login skip marker.
-    mkdir -p "$TARGET_VOL/Library/User Template/English.lproj" || { report "STAGE-FAIL mkdir lproj"; return 1; }
-    : > "$TARGET_VOL/Library/User Template/English.lproj/.skipbuddy" || { report "STAGE-FAIL skipbuddy"; return 1; }
-
-    # THE ADMIN ACCOUNT, written into the target's local directory service directly. This is the
-    # same record shape `create.py` makes; the SALTED-SHA512-PBKDF2 hash is produced by writing the
-    # plist on the host and fetching it, so no crypto runs in this bare shell.
-    users="$TARGET_VOL/private/var/db/dslocal/nodes/Default/users"
-    groups="$TARGET_VOL/private/var/db/dslocal/nodes/Default/groups"
-    mkdir -p "$users" "$groups" || { report "STAGE-FAIL mkdir dslocal"; return 1; }
-    cp "$SHARE/m14-user.plist" "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL fetch user.plist"; return 1; }
-    chown 0:0 "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL chown user.plist"; return 1; }
-    chmod 600 "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL chmod user.plist"; return 1; }
-
-    # ADD THE USER TO THE ADMIN GROUP. The group plist lists members by name and by generated uid.
-    # PlistBuddy can edit it in place; that is the only binary dependency, and Recovery has it.
-    PB=/usr/libexec/PlistBuddy
-    if [ -x "$PB" ] && [ -f "$groups/admin.plist" ]; then
-        "$PB" -c "Print :users" "$groups/admin.plist" >/dev/null 2>&1 ||
-            "$PB" -c "Add :users array" "$groups/admin.plist" >/dev/null 2>&1 || :
-        "$PB" -c "Add :users: string \"$ADMIN_USER\"" "$groups/admin.plist" >/dev/null 2>&1 || :
-    fi
-
-    # AUTOMATIC LOGIN: kcpassword (fetched, XOR-obfuscated on the host) plus the loginwindow default.
+    # = INSTALL THE TWO PACKAGES, DO NOT WRITE LOOSE FILES ==============================
     #
-    # /private/etc IS NOT THERE YET ON A FRESHLY ERASED VOLUME. MEASURED: the first version fetched
-    # m14-kcpassword and then failed at `curl -o $TARGET_VOL/private/etc/kcpassword` because that
-    # directory did not exist - the GET reached the share (its log has the request) but the write
-    # failed, so the payload stopped before the first-boot daemon and the install reported
-    # `FAILED staging`. The directory has to be made, exactly as `users`/`groups` above are.
-    mkdir -p "$TARGET_VOL/private/etc" || { report "STAGE-FAIL mkdir etc"; return 1; }
-    cp "$SHARE/m14-kcpassword" "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL fetch kcpassword"; return 1; }
-    chown 0:0 "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL chown kcpassword"; return 1; }
-    chmod 600 "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL chmod kcpassword"; return 1; }
-
-    loginplist="$TARGET_VOL/Library/Preferences/com.apple.loginwindow.plist"
-    if [ -x "$PB" ]; then
-        mkdir -p "$TARGET_VOL/Library/Preferences" || { report "STAGE-FAIL mkdir prefs"; return 1; }
-        # = A SEED PLIST, BECAUSE PLISTBUDDY WILL NOT EDIT A ZERO-BYTE FILE ==============
-        #
-        # MEASURED: after `.AppleSetupDone`, `.skipbuddy`, user.plist and kcpassword all staged, this
-        # failed at `Add :autoLoginUser` with report `STAGE-FAIL loginwindow autologin`. The cause is
-        # that `com.apple.loginwindow.plist` does not exist on a freshly erased volume, and the
-        # earlier `[ -f ] || : > file` created a ZERO-BYTE file - which PlistBuddy refuses ("not a
-        # valid plist"). So when the file is missing, write a MINIMAL VALID plist first (an empty
-        # <dict>), then PlistBuddy edits that. No `defaults`, no domain-with-spaces quirks.
-        if [ ! -f "$loginplist" ]; then
-            printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
-                '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
-                '<plist version="1.0"><dict/></plist>' > "$loginplist" || { report "STAGE-FAIL seed loginwindow"; return 1; }
-        fi
-        "$PB" -c "Delete :autoLoginUser" "$loginplist" >/dev/null 2>&1 || :
-        "$PB" -c "Add :autoLoginUser string \"$ADMIN_USER\"" "$loginplist" >/dev/null 2>&1 || { report "STAGE-FAIL loginwindow autologin"; return 1; }
-        "$PB" -c "Delete :autoLoginUserScreenLocked" "$loginplist" >/dev/null 2>&1 || :
-        "$PB" -c "Add :autoLoginUserScreenLocked bool false" "$loginplist" >/dev/null 2>&1 || :
-        plutil -lint "$loginplist" >/dev/null 2>&1 || { report "STAGE-FAIL loginwindow lint"; return 1; }
+    # MEASURED: `cp`/`touch` into "$TARGET_VOL/private/var/..." at this moment does NOT survive to
+    # first boot - the disk reaches the Setup Assistant with no admin and no agent, because
+    # `/private/var` is a firmlink into the APFS Data volume and a raw write lands on the wrong side
+    # of the volume group. `installer -pkg -target "$TARGET_VOL"` knows the group and writes into the
+    # Data volume, so the files survive. That is exactly what dockur/macos does, and it is why its
+    # install reaches a desktop.
+    #
+    # `skipsetup.pkg` lays `.AppleSetupDone` + `.skipbuddy` and generates the Setup Assistant pref;
+    # `admin.pkg` creates the admin account (admin/admin) and sets autologin. Both are dockur/macos's
+    # own MIT-licensed, prebuilt flat packages, staged verbatim on the 9p share.
+    if [ ! -f "$SHARE/skipsetup.pkg" ] || [ ! -f "$SHARE/admin.pkg" ]; then
+        report "STAGE-FAIL packages missing"
+        return 1
     fi
+    say "installing skipsetup + admin packages into $TARGET_VOL"
+    /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
+        { report "STAGE-FAIL skipsetup.pkg"; return 1; }
+    /usr/sbin/installer -pkg "$SHARE/admin.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
+        { report "STAGE-FAIL admin.pkg"; return 1; }
 
-    # THE FIRST-BOOT LAUNCHDAEMON, which installs OUR agent once the real system is up. It is a plain
-    # shell script and a plist on the target volume; launchd runs it at boot without a login.
+    # THE FIRST-BOOT LAUNCHDAEMON still stages as plain files (it is a LaunchDaemon + a shell script,
+    # not account/SetupAssistant state, and LaunchDaemons are read from the System volume where these
+    # paths are real on the freshly-erased target). It installs OUR agent at the real first boot.
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     support="$TARGET_VOL/Library/Application Support/easyvm"
     mkdir -p "$daemons" "$support" || { report "STAGE-FAIL mkdir daemons"; return 1; }
@@ -331,8 +290,7 @@ prepare_first_boot() {
     chmod 755 "$support/firstboot.sh" || { report "STAGE-FAIL chmod firstboot.sh"; return 1; }
     chmod 644 "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chmod firstboot.plist"; return 1; }
 
-    # A MARKER the host can see, written the moment the payload is complete.
-    : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" || { report "STAGE-FAIL staged marker"; return 1; }
+    : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
     return 0
 }
 
