@@ -543,3 +543,41 @@ install.py 补 `put_share`；smoke 也在自己 run 的 share 里 `put_share` �
 
 **当前结论**：安装 + 引导 ✅；「进桌面后用 agent 执行指令」❌ **尚未达成** —— 卡在首启 payload
 没落到最终系统里（设置助手未跳过、agent 未安装）。smoke 已能如实检出这一点。
+
+## 2026-12-05 (续) 换成 dockur 的 installer -pkg 后，暴露真正的 startosinstall 失败
+
+照 dockur 的方式改了：vendored dockur 的 `skipsetup.pkg`/`admin.pkg`（MIT，原样，sha256 记在
+`14/steps/recovery/pkg/README.md`），`launch.sh` 在 SIGUSR1 时用 `installer -pkg -target` 装它们。
+**这一步本身没验证到**——因为更上游的 `startosinstall` 先挂了。
+
+在 ghactrl console（job mlog）实测，`/var/log/install.log` 镜像到 share 后读到真正的错：
+
+```
+OSISPredicateUpdateProduct: OS Installation Payload: Finished evaluating products in catalog (257 installable products)
+OSISPredicateUpdateProduct: OS Installation Payload: No product found
+Predicate update product fetch failed: Error Code=303 "Installation of macOS could not continue."
+  NSLocalizedRecoverySuggestion=Installation requires downloading important content.
+  That content can't be downloaded at this time. Try again later.
+```
+
+即 `startosinstall` 报 **exit 13**，原因是它要**从 Apple 下载"important content"（产品目录/匹配
+predicate）但下载不到** —— `No product found`。这与 pkg / 首启注入完全无关，是 **startosinstall
+在这一刻的 Apple 网络/产品目录问题**。
+
+### 重要对照
+- 早先的 run（13:28，用 `relaunch.py` + 旧 cp/touch launch.sh）**确实到过 STAGED**（27 GiB 复制完）。
+  说明 startosinstall 在**某些情况下**能离线复制完。
+- 现在（install.py 流程 + dockur pkg）反复 exit 13 "No product found"。差异可能在：
+  1. 目标盘不是干净的（前面失败的 run 在同一 disk.raw 上留下了半装的 macOS，predicate 匹配不上）；
+  2. 或 startosinstall 需要联网取一次产品目录，而这一台 runner 的 Apple egress 不通（之前 docs
+     记过 Apple CDN 需直连、代理会截断）。
+
+### 下一步排查（要干净跑一次）
+**每次 install 用一块全新的 disk.raw**（不重用被半装过的盘），并在 boot 前确认：
+- 目标盘是刚 truncate 的 128 GiB 空盘（launch.sh 里 eraseDisk 成功）；
+- 或者在 startosinstall 前自己把 InstallAssistant 的产品目录做成离线可用（dockur 靠它自带的
+  完整 InstallAssistant；我们的 recovery 里的 startosinstall 可能指向需要联网的 product）。
+另外可试 dockur 的 `--nointeraction` 和其它 flag 组合。
+
+**当前状态**：dockur pkg 方案已实现并推 main，但**尚未在真机验证到**——被 startosinstall 的
+"No product found / 需要下载" 挡住。这不是 pkg 方案的错，是 startosinstall 这一步的独立问题。
