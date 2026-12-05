@@ -169,6 +169,15 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         "-virtfs", "local,path=%s,mount_tag=installstate,security_model=none" % ninep_dir,
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+        # = A FILE-BACKED SERIAL, THE ONLY CHANNEL READABLE AFTER XNU ===================
+        #
+        # `/dev/console` stops reaching the qemu serial file after HANDOFF TO XNU, so a bootstrap
+        # diagnostic written to it is lost. But an `isa-serial` backed by a FILE lands in that file
+        # on the host no matter when the guest writes. macOS sees it as `/dev/cu.serial*`; the
+        # bootstrap echoes mount_9p's exit code and `ls /Volumes` there, so the next run shows
+        # exactly why 9p did not take.
+        "-chardev", "file,id=dbg,path=dbg.log",
+        "-device", "isa-serial,chardev=dbg",
     ]
 
 
@@ -237,7 +246,13 @@ async def wait_for_marker(share: pathlib.Path, step, marker: str, *, poll: float
         if any(line.strip().startswith(marker) for line in seen.splitlines()):
             return seen
         elapsed = asyncio.get_event_loop().time() - start
-        step.note("waiting for %r in the 9p log (%d bytes so far)" % (marker, len(seen)))
+        dbg = ""
+        try:
+            dbg = (share.parent / "dbg.log").read_text(errors="replace").strip()
+        except OSError:
+            pass
+        step.note("waiting for %r in the 9p log (%d bytes so far)%s"
+                  % (marker, len(seen), (" | dbg.log=" + dbg[:160]) if dbg else ""))
         if not seen and elapsed > silent_limit:
             raise SystemExit(
                 "the 9p log is EMPTY after %d minutes - launch.sh never ran, or could not write to "

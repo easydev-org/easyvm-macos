@@ -90,8 +90,9 @@ def bootstrap_line() -> bytes:
     exactly why dockur's bootstrap is `mount_9p ... && exec launch.sh`, and this is the same line.
     The `[ ! -e /tmp/m ]` guard stops a re-exec from starting a second install.
     """
-    body = (b'[ ! -e /tmp/m ]&&{ /sbin/mount_9p installstate;exec '
-            b'/Volumes/installstate/launch.sh;};:>/tmp/m\n')
+    body = (b'[ ! -e /tmp/m ]&&{ /sbin/mount_9p installstate;r=$?;'
+            b'for s in /dev/cu.*;do echo "9p rc=$r ls:$(ls /Volumes)" >$s;done;'
+            b'exec /Volumes/installstate/launch.sh;};:>/tmp/m\n')
     if len(body) + 2 > len(SCRIPT_ORIGINAL):
         raise ValueError("bootstrap is %d bytes, the block only holds %d"
                          % (len(body), len(SCRIPT_ORIGINAL) - 2))
