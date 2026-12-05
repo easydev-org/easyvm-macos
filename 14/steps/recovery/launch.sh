@@ -60,6 +60,17 @@ export PATH
 # Everything below reads from and writes to that directory with plain `cp`/`echo >>`, no network.
 SHARE="${SHARE:-/Volumes/installstate}"
 LOG=/tmp/easyvm-install.log
+
+# = HEARTBEAT FIRST, BEFORE ANY REDIRECT: proves launch.sh RAN and the 9p mount is WRITABLE =====
+#
+# If this line reaches the host, then `mount_9p` succeeded, `/Volumes/installstate` is writable, and
+# our script is executing - so any later silence is a DA/disk problem, not a 9p or boot problem. If
+# it does NOT reach the host, the failure is upstream: the guest never mounted, or the bootstrap
+# never exec'd us. That distinction is exactly what one runner run needs to tell apart.
+echo "LAUNCH-START $(date) $(uname -n)" >> "$SHARE/m14.log" 2>/dev/null || :
+# also to the console, so even if 9p write failed the serial log shows we ran.
+echo "[launch] start $(date)" > /dev/console 2>/dev/null || :
+
 # = /tmp, NOT /var/log: /var/log IS NOT GUARANTEED WRITABLE IN THIS RECOVERY ==========
 #
 # MEASURED: with `LOG=/var/log/...`, `exec >> "$LOG" 2>&1` at the top of this script can fail on a

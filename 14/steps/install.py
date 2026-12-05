@@ -300,6 +300,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         step.note("qemu answered")
     await walk.record(vm, work)
 
+    # = PRESS RETURN A FEW TIMES TO PASS OpenCore's PICKER / BOOT MENU ==================
+    #
+    # MEASURED on the runner (run 47461019670): console.log first shows
+    #     BdsDxe: No bootable option or device was found
+    # and only later reaches HANDOFF TO XNU, i.e. the guest did NOT boot the recovery USB on the
+    # first try. The 15 install leg handles this the same way: a `key ret` after launch "lets
+    # OpenCore's picker through" - a Return picks the highlighted entry (the recovery volume) and is
+    # harmless if the picker never appears. The pristine `macos.vars` the prepare stage delivers has
+    # no persisted boot order, so the picker can appear; a few spaced Returns make the boot reliable
+    # without depending on the firmware's saved state.
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+
     try:
         # = THE WHOLE INSTALL IS ONE WAIT: launch.sh appends to the 9p log file. ============
         #
