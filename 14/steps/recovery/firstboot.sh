@@ -41,9 +41,41 @@ until curl -fsS --max-time 4 -o /dev/null "$SHARE/m14.log"; do
     sleep 5
 done
 
-log "share is up; fetching the agent"
-curl -fsS --max-time 60 "$SHARE/easyvm-agent-macos-amd64" -o "$AGENT.new" || {
-    log "agent download failed"; exit 1; }
+# = INSTALL THE ADMIN ACCOUNT PACKAGE (dockur's admin.pkg) ==============================
+#
+# MEASURED: admin.pkg CANNOT run at install/prepare time - its postinstall fails "local user database
+# is missing" because macOS creates /private/var/db/dslocal during FIRST BOOT, not while startosinstall
+# prepares. So launch.sh stages admin.pkg into the target and THIS first-boot daemon installs it, AFTER
+# waiting for the directory-service database to appear. This is dockur/macos's exact split.
+USER_DIR="/private/var/db/dslocal/nodes/Default/users"
+ADMIN_GROUP="/private/var/db/dslocal/nodes/Default/groups/admin.plist"
+log "waiting for the local user database"
+n=0
+while [ ! -d "$USER_DIR" ] || [ ! -f "$ADMIN_GROUP" ]; do
+    n=$((n + 1))
+    [ "$n" -ge 300 ] && { log "user database never appeared; leaving daemon for next boot"; exit 1; }
+    sleep 2
+done
+if [ -f "$BASE/admin.pkg" ]; then
+    log "installing admin.pkg"
+    if /usr/sbin/installer -pkg "$BASE/admin.pkg" -target / -verboseR >>"$LOG" 2>&1; then
+        log "admin.pkg installed"
+    else
+        log "ERROR: admin.pkg failed (continuing to install the agent anyway)"
+    fi
+else
+    log "no admin.pkg staged; skipping account creation"
+fi
+
+# THE AGENT, staged into the target by launch.sh (self-contained - no HTTP share dependency).
+log "installing the agent from $BASE"
+if [ -f "$BASE/easyvm-agent-macos-amd64" ]; then
+    cp "$BASE/easyvm-agent-macos-amd64" "$AGENT.new" || { log "agent copy failed"; exit 1; }
+else
+    # fall back to the HTTP share, for a disk whose target staging predated this change
+    curl -fsS --max-time 60 "$SHARE/easyvm-agent-macos-amd64" -o "$AGENT.new" || {
+        log "agent not staged and HTTP download failed"; exit 1; }
+fi
 chmod 755 "$AGENT.new"
 mv "$AGENT.new" "$AGENT" || { log "cannot place the agent"; exit 1; }
 log "agent installed at $AGENT"

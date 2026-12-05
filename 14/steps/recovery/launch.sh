@@ -272,23 +272,35 @@ prepare_first_boot() {
         report "STAGE-FAIL packages missing"
         return 1
     fi
-    say "installing skipsetup + admin packages into $TARGET_VOL"
+    # = ONLY skipsetup.pkg HERE. admin.pkg IS A FIRST-BOOT JOB, NOT AN INSTALL-TIME ONE ======
+    #
+    # MEASURED: installing admin.pkg at this SIGUSR1 moment failed with
+    #     [admin] ERROR: local user database is missing
+    # because `/private/var/db/dslocal/nodes/Default/users` does not exist yet - macOS creates the
+    # local directory-service database DURING first boot, not while startosinstall prepares. dockur
+    # does exactly this split: skipsetup.pkg at prepare time (it only lays marker files), and
+    # admin.pkg at FIRST BOOT (its firstboot/launch.sh waits for the user db, then `installer -pkg`
+    # admin). So admin.pkg is staged as a FILE for the first-boot daemon, not run here.
+    say "installing skipsetup.pkg into $TARGET_VOL"
     /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
         { report "STAGE-FAIL skipsetup.pkg"; return 1; }
-    /usr/sbin/installer -pkg "$SHARE/admin.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
-        { report "STAGE-FAIL admin.pkg"; return 1; }
+    report "SKIPSETUP-OK"
 
-    # THE FIRST-BOOT LAUNCHDAEMON still stages as plain files (it is a LaunchDaemon + a shell script,
-    # not account/SetupAssistant state, and LaunchDaemons are read from the System volume where these
-    # paths are real on the freshly-erased target). It installs OUR agent at the real first boot.
+    # THE FIRST-BOOT LAUNCHDAEMON + admin.pkg, staged as files. The daemon runs at the real first
+    # boot: it installs admin.pkg (now that dslocal exists) and then our agent.
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     support="$TARGET_VOL/Library/Application Support/easyvm"
     mkdir -p "$daemons" "$support" || { report "STAGE-FAIL mkdir daemons"; return 1; }
     cp "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "STAGE-FAIL fetch firstboot.sh"; return 1; }
     cp "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL fetch firstboot.plist"; return 1; }
-    chown 0:0 "$support/firstboot.sh" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chown firstboot"; return 1; }
-    chmod 755 "$support/firstboot.sh" || { report "STAGE-FAIL chmod firstboot.sh"; return 1; }
+    cp "$SHARE/admin.pkg" "$support/admin.pkg" || { report "STAGE-FAIL fetch admin.pkg"; return 1; }
+    # THE AGENT BINARY, staged INTO THE TARGET so first boot is self-contained (the HTTP share is
+    # per-run and gone once this run ends; firstboot must not depend on it still existing).
+    cp "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL fetch agent"; return 1; }
+    chown 0:0 "$support/firstboot.sh" "$daemons/org.easyvm.firstboot.plist" "$support/admin.pkg" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL chown firstboot"; return 1; }
+    chmod 755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL chmod firstboot.sh"; return 1; }
     chmod 644 "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chmod firstboot.plist"; return 1; }
+    chmod 644 "$support/admin.pkg" || { report "STAGE-FAIL chmod admin.pkg"; return 1; }
 
     : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
     return 0
