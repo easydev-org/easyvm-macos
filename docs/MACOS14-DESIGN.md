@@ -361,3 +361,21 @@ Recovery 会卡死，换 qemu 的 `-cpu` 模型都没用。这不是本 leg 的�
 2. 或验证 15/26 的成功 run 当时跑在 Intel 还是 AMD（若也是 AMD 且成功，则需对比它们的完整 qemu 参数
    ——但 15 用的是 installed-disk，不是 recovery USB 引导）。
 3. 或换一个对 AMD 更友好的 macOS 版本/引导方式（如 OpenCore 的某些 quirk，但那是引导层深水区）。
+
+## 2026-12-05 live 对照：15 在同一 AMD runner 上能起，14 加 -virtfs 就卡
+
+用 live control 在今天的 AMD runner 上实测：
+
+- **15 leg 今天成功引导**（run 47485700402：`waiting for 'recovery'` 只 ~1.5 分钟 → Disk Utility →
+  Erase → Reinstall → 复制中）。它的 qemu cmdline 与 14 现在的**逐字相同**，只差没有 9p/dbg。
+- **14 用 15 的参数 + `-virtfs`(9p) 就卡在 XNU**：kernel 活着（对 172.30.0.2:22 回 TCP RST），
+  但 Recovery 用户态从不 mount；screen 卡 Apple logo；9p log 空。
+
+⇒ **头号嫌疑是 `-virtfs` / virtio-9p 在 AMD 上让 XNU 卡在 Recovery ramdisk 之后、用户态之前。**
+（本地 Intel pod 上 9p 正常，能到 STAGED —— 所以是 AMD + 9p 的组合。）
+
+### 未完成的决定性 A/B
+用 14 的 recovery 镜像 **去掉 `-virtfs`** 引导，看是否进菜单。若进 → 确认 9p 是元凶，那就不能
+用 9p 传 payload，需另找通道（HTTP 在早期 job 不通；也许可写盘/或用 15 式的 GUI 但改成无人值守）。
+
+被 easyvm#17（cancel 不杀 qemu、占住 runner）反复打断，未跑到。下一次要做这个 A/B。
