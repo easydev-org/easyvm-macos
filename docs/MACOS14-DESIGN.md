@@ -432,3 +432,31 @@ launch.sh 没真正跑起来。逐步实测：
 - **B**：放弃从 9p exec 脚本，改为把 launch.sh **拷到 guest 本地**（`cp /Volumes/installstate/launch.sh
   /tmp/l.sh; chmod +x /tmp/l.sh; exec /tmp/l.sh`）——在 APFS/tmpfs 上可 exec，且是 rc.cdrom.sh 的
   exec 进程，DA 按 docs 应可用。**这是最可能正确的修法。**
+
+## 2026-12-05 (续) DiskArbitration 根因确认：exec 替换 recoveryosd job → DA 永不起来
+
+在 ghactrl console（route C，v0.0.8 agentkit）上反复实测，确认：
+
+- `launchctl list | grep -i diskarb` 在该时刻 **为空**，`launchctl start com.apple.diskarbitrationd`
+  也起不来（job 还没被 launchd 注册）。→ 我们 `exec` 掉 rc.cdrom.sh，等于是把
+  `com.apple.recoveryosd` 这个 launchd job 在它走到启动 DiskArbitration 之前就替换了，
+  所以 diskarbitrationd 这个 launchd job 永远不会被启动。
+- 因此 `diskutil` 在**任何**从 rc.cdrom.sh exec 出来的进程里都报
+  `DiskArbitration framework unavailable`，与本进程是否同步、是否用 `$(...)` 子 shell 无关
+  （子 shell 的说法是 pod 时代的现象，不是 AMD 现在的真因）。
+- 而**正常引导到 Recovery 菜单**时 DA 是好的（Disk Utility 能用），因为那时
+  recoveryosd job 正常走完了它的启动序列。
+
+### 修法方向（真正对的）
+不能 `exec` 掉 recoveryosd 的启动序列去抢跑 diskutil。两条路：
+- **A｜让 recoveryosd 正常起、DA 起来后再跑我们的脚本**：把 bootstrap 改成后台起一个
+  watcher，轮询 `diskutil list physical` **直到它不再报 DA 错误**（即 DA 就绪），再做
+  erase/startosinstall。关键：**watcher 必须能真正看到 DA** —— 即在 DA 就绪之后再 fork，
+  而不是在 rc.cdrom.sh 最早期就 fork。用「先等 DA 就绪」的同步循环也许可行：DA 就绪后再
+  `$(diskutil)` 是否可用，要再测。
+- **B｜不用 rc.cdrom.sh 抢跑，改用真正的无人值守钩子**：例如往 Recovery 的
+  `com.apple.recoveryosd` job 之前插一个 launchd job（改 `LaunchDaemons`），在 DA 之后执行；
+  或走 `startosinstall` 的 `--eraseinstall` 免 GUI（但仍需 DA）。
+
+下一步最小实验：**bootstrap 里同步轮询，直到 `diskutil list physical` 不再含 "DiskArb"**，
+然后在同一个 exec 进程里（不是子 shell）做选盘/抹盘——验证「DA 就绪后本进程能否用 diskutil」。
