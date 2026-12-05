@@ -304,3 +304,27 @@ qemu **10.0.13（pod，手工）能跑通到 STAGED**；qemu **11.1（daemon）g
 裸盘的固定偏移**（host 用 `dd` 读回）。这样下一次 run 一定能看到 mount_9p 的真实结果，而不是靠猜。
 或者：在 daemon 镜像里用 `-fsdev` 显式指定 `multidevs=remap`（qemu 11 对多设备共用 fsdev 的处理），
 或退回 `-device virtio-9p-pci` + 检查 qemu 11 是否要求 `-fsdev` 的 `fmode/dmode`。
+
+## 2026-12-05 run 47471059038：dbg.log 0 字节 → bootstrap 块在 runner 上从不执行
+
+- `dbg.log`（file-backed isa-serial）**0 字节**，`console.log` 停在 `HANDOFF TO XNU` 之后无内容。
+- 即使给 bootstrap 加了 `for s in /dev/cu.*; do echo "9p rc=..." >$s; done`（serial 设备确实加了
+  `-chardev file,id=dbg,path=dbg.log -device isa-serial,chardev=dbg`），也**一个字都没写**。
+- ⇒ 我们 patch 的 rc.cdrom.sh 那段在 runner 上**根本没被执行**。而本地同一镜像同一 patch 执行了
+  （RECEIPT 写出）。
+
+### 现在最可能的解释（可命名）
+- runner 的 console 先出现 `BdsDxe: No bootable option or device was found`，再 `BdsDxe: loading
+  Boot0001 ... OpenCore boot.img`。它可以进 XNU，但**未必是从我们 patch 的 recovery USB 启动的**。
+- 本地成功那次，`macos.vars` 里有指向 recovery USB 的启动项；runner 用 prepare 拉的**原始模板
+  vars**，OpenCore 可能从别的卷（或空）交棒给 XNU，于是我们的 rc.cdrom 不跑。
+
+### 可执行的下一步
+1. **让 boot 确定地进我们 patched 的 recovery**：在 boot.img 的 OpenCore config 里设
+   `ShowPicker=true, Timeout>0, HideAuxiliary=false`，或让 prepare 产出的 macos.vars 预置指向
+   该 USB 的 Boot#### 项；再用 Return 选择。只要 guest 从「我们 patch 的 recovery」启动，rc.cdrom
+   就必然执行。
+2. **或**在本地用 daemon 的 qemu 11.1 复现（把 /opt/qemu-virgl 的依赖凑齐跑一次手工 boot），
+   对比 10.0.13，确认是不是 qemu 版本改变了 OpenCore 的默认启动目标。
+
+这是目前唯一未破的点：runner 上 XNU 启动后没进入我们 patch 的 Recovery 启动脚本。
