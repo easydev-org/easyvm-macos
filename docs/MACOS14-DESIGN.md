@@ -255,3 +255,25 @@ launch.sh 从 `/Volumes/installstate` 用 `cp` 读 payload、`>>` 写状态，�
 
 ### 结论
 9p 机制本身在本地端到端成立（到 STAGED）。runner 上卡在**更早的引导稳定性**：原始 `macos.vars` 下 OpenCore 对 recovery USB 的引导不确定。下一步应处理 vars/boot-entry（例如让 prepare 产出的 vars 预置 recovery 的 boot entry，或 boot 前做一次「进 picker 选 recovery」的可控步骤），而不是 9p 参数本身。
+
+## 2026-12-05 run 47465043494：guest 到了 XNU，但 bootstrap 块未生效
+
+- console.log 明确有 `HANDOFF TO XNU` —— **guest 确实启动了我们 patch 的 Recovery 并进了内核**。
+- 但 9p log 即使加了 LAUNCH-START 心跳仍 0 字节；连 `/dev/console` 的 echo 也没有。
+- qemu 参数正确（-fsdev/-device virtio-9p-pci 都在），`/work/installstate` 存在，qemu 正常起。
+
+⇒ 内核起来了，但没有证据表明我们 patch 的 rc.cdrom.sh 那段执行了。可能：
+1. 运行时的 `/etc/rc.cdrom.sh` 在 runner 上来自另一层（不是我们 patch 的 DMG 字节），或
+2. `mount_9p installstate` 在 runner 的 daemon-qemu 上失败（本地手工 qemu 成功），exec 找不到
+   `/Volumes/installstate/launch.sh` 而静默退出。
+
+本地用手工 qemu + `-fsdev path=/work/state9p` 同一镜像同一 bootstrap **30 秒就写出 RECEIPT 到
+STAGED**；runner 用 daemon 起的 qemu + `path=/work/installstate` 却无任何写入。差异只剩
+**daemon 的 qemu vs 手工 qemu**，以及 **path 目录名**。
+
+### 下一步（需要能读到 guest 内核之后输出的通道）
+- 让 bootstrap 在 mount 失败时把 rc.cdrom.sh 的原始引导流程继续走（回退到原生），同时把
+  `mount_9p` 的退出码、`ls /Volumes`、`ls /Volumes/installstate` 的结果写到**目标盘**（磁盘可写，
+  且 host 能 du/读），这是 XNU 之后唯一可靠的记录通道。
+- 或：确认 daemon 容器的 qemu 是否编译了 virtio-9p（`qemu-system-x86_64 -device virtio-9p-pci,help`
+  在 daemon 镜像里跑一下）。
