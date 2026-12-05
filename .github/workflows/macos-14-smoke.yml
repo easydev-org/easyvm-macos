@@ -69,7 +69,8 @@ jobs:
               "disk.raw": "${{ inputs.from_tag }}",
               "boot.img": "macos-firmware-15-boot",
               "macos.rom": "macos-firmware-15-rom",
-              "macos.vars": "macos-firmware-15-vars"
+              "macos.vars": "macos-firmware-15-vars",
+              "easyvm-agent-macos-amd64": "macos-asset-easyvm-agent"
             },
             "pull": "",
             "out": "",

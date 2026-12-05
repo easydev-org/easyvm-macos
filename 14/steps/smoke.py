@@ -144,6 +144,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         if not p.exists():
             raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
 
+    # = PUT THE AGENT IN *THIS RUN'S* HTTP SHARE, BEFORE BOOT ==============================
+    #
+    # The first-boot daemon fetches `easyvm-agent-macos-amd64` from the daemon's HTTP share
+    # (`172.30.0.1:8080/shared/`) at boot. That share is PER-RUN, so it must be filled by whoever
+    # boots the disk - the install run filled its own, but this smoke is a different run with an
+    # empty share. MEASURED: without this the disk boots to the Setup Assistant and the agent's curl
+    # 404s, so it never dials in.
+    agent = work / "easyvm-agent-macos-amd64"
+    if agent.exists():
+        url = await vm.put_share(agent.name, agent.read_bytes())
+        log_step("agent staged in this run's HTTP share", url)
+    else:
+        log_step("no agent binary in work", "firstboot will not find one to install")
+
     await walk.record(vm, work)
 
     log_step("boot the PUBLISHED macOS 14 disk", "%s (no recovery medium)" % disk.name)
