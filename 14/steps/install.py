@@ -131,7 +131,21 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
         "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
         "-device", "isa-serial,chardev=qga0",
-        "-device", "qemu-xhci,id=xhci",
+        # = nec-usb-xhci WITH MSI OFF: THE RECOVERY USB IS THE THING THAT FAILS ON THE RUNNER ====
+        #
+        # MEASURED on the runner (runs 47461019670, 47469719276, 47471059038): console.log begins
+        #     BdsDxe: No bootable option or device was found
+        # i.e. OpenCore does NOT see the recovery USB on the first pass, and the boot only reaches
+        # XNU on a later attempt - by which point it is not reliably the patched recovery, so our
+        # rc.cdrom block never runs (dbg.log and the 9p log both stay empty). The recovery image is an
+        # `usb-storage` device; dockur/macos uses `nec-usb-xhci` with `-global nec-usb-xhci.msi=off`
+        # precisely because "MSI must be disabled for reliable keyboard and controller
+        # initialization" on macOS. A USB controller whose MSI is on enumerates the storage late or
+        # not at all on some hosts - which is the runner here. Plain `qemu-xhci` (what the 15 leg,
+        # which boots an INSTALLED disk, not a recovery USB, uses) is not the right choice for a
+        # recovery-over-USB boot.
+        "-device", "nec-usb-xhci,id=xhci",
+        "-global", "nec-usb-xhci.msi=off",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",

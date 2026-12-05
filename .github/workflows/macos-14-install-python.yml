@@ -34,6 +34,9 @@ name: macos-14-install-python
 on:
   workflow_dispatch:
     inputs:
+      name:
+        description: "console name to join for live debugging (required by the control action)"
+        required: true
       disks_repository:
         description: "the ghcr repository that holds the recovery image and the firmware"
         default: "easydev-org/easyvm-macos"
@@ -92,8 +95,11 @@ jobs:
     needs: prepare
     if: |
       always() && needs.prepare.result == 'success'
-    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@v0.0.5-rc
-    secrets: inherit
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    # NO `secrets: inherit`, AND NO SECRET IS NEEDED: the main branch's stage-python opens the live
+    # control console with a LITERAL relay address (`wss://relay.fenjin.org/ws`) and the runner side
+    # of `control` needs no token - only an operator does, and that token stays with the operator,
+    # never in a repository. So inheriting an empty set of secrets would only suggest one is required.
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
       client_image_tag: ${{ inputs.client_image_tag }}
@@ -118,6 +124,7 @@ jobs:
             "out": "macos14.raw",
             "publish": "macos14",
             "seed": "",
+            "control": true,
             "timeout": 90
           }
         ]
