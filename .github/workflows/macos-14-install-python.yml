@@ -34,26 +34,10 @@ name: macos-14-install-python
 on:
   workflow_dispatch:
     inputs:
-      # = THE THREE ghactrl CONSOLE INPUTS, FILLED BY `ghactrl-cli dispatch` ==================
-      #
-      # `easydev-org/ghactrl/action@main` reads THESE EXACT NAMES from `github.event.inputs` (not
-      # from `with:`), so they must be declared here on the caller and cannot be `with:` values.
-      # An operator runs `ghactrl-cli dispatch --target macos --job <name>`, which mints the
-      # one-time secret, fetches the relay address from /info, and dispatches with all three. A
-      # plain `gh workflow run` without them leaves them empty, and the console gate (`matrix.control`
-      # = jobname != "") stays false, so an ordinary install never opens one.
-      jobname:
-        description: "ghactrl console name (also the <jobname>.<visitor> subdomain)"
-        required: false
-        default: ""
-      secret:
-        description: "one-time ghactrl secret minted by `ghactrl-cli dispatch` (10 min, single use)"
-        required: false
-        default: ""
-      server:
-        description: "public wss:// relay a ghactrl agent dials (from the server's /info)"
-        required: false
-        default: ""
+      # A LIVE CONSOLE IS ITS OWN WORKFLOW (`console.yml`), NOT AN INPUT HERE. The ghactrl console
+      # reproduces this stack interactively and runs the agent in the foreground, so driving a live
+      # job is a separate dispatch (`ghactrl-cli dispatch --target macos-console ...`). This install
+      # workflow is a plain, unattended leg: it opens no console and needs no jobname/secret/server.
       boot_pristine:
         description: >-
           DIAGNOSTIC ONLY. When true, install boots the UNPATCHED Apple Sonoma recovery (no 9p, no
@@ -121,10 +105,9 @@ jobs:
     if: |
       always() && needs.prepare.result == 'success'
     uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
-    # NO `secrets: inherit`, AND NO SECRET IS NEEDED: the main branch's stage-python opens the live
-    # control console with a LITERAL relay address (`wss://relay.fenjin.org/ws`) and the runner side
-    # of `control` needs no token - only an operator does, and that token stays with the operator,
-    # never in a repository. So inheriting an empty set of secrets would only suggest one is required.
+    # NO `secrets: inherit`, AND NO SECRET IS NEEDED. This leg is unattended and opens no console;
+    # a live console is the separate `console.yml` workflow (ghactrl), where the operator holds the
+    # key and the one-time secret is minted per dispatch. Nothing secret belongs in this repository.
     with:
       daemon_image_tag: ${{ inputs.daemon_image_tag }}
       client_image_tag: ${{ inputs.client_image_tag }}
