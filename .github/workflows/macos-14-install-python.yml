@@ -98,14 +98,6 @@ jobs:
             export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
             cd "$GITHUB_WORKSPACE"
             PYTHONUNBUFFERED=1 python3 14/steps/prepare.py --work "$GITHUB_WORKSPACE"
-            # THE DIAGNOSTIC TRIGGER. `install.py` reads this file (not an env var: stage-python
-            # passes only fixed `--var`s) and, when present, boots the pristine image instead of
-            # patching and installing. The prepare job runs BEFORE the install job and writes into
-            # the same shared workspace the install job sees.
-            if [ "${{ inputs.boot_pristine }}" = "true" ]; then
-              touch "$GITHUB_WORKSPACE/boot-pristine"
-              echo "marked boot-pristine: the install job will boot the RAW recovery and report"
-            fi
 
   install:
     needs: prepare
@@ -124,11 +116,17 @@ jobs:
       disk_gb: "128"
       user: vmuser
       password: admin1
+      # THE DIAGNOSTIC IS A DIFFERENT SCRIPT, NOT AN ENV VAR. stage-python runs `$matrix.script`
+      # and passes only a fixed set of `--var`s, so a caller cannot inject an environment variable.
+      # `boot_pristine` therefore swaps the script for `14/steps/boot-pristine.py` (which sets the
+      # mode and reuses install.py's own run()), clears `publish` (the diagnostic writes no disk, so
+      # the publish floor must not fire), and uses a shorter timeout (it boots and watches, it does
+      # not install). A normal dispatch leaves boot_pristine false and gets the real install.
       stages: |
         [
           {
             "name": "macos-14-install",
-            "script": "14/steps/install.py",
+            "script": "${{ inputs.boot_pristine && '14/steps/boot-pristine.py' || '14/steps/install.py' }}",
             "assets": {
               "recovery.dmg": "macos-recovery-sonoma",
               "boot.img": "macos-firmware-15-boot",
@@ -138,9 +136,9 @@ jobs:
             },
             "pull": "",
             "out": "macos14.raw",
-            "publish": "macos14",
+            "publish": "${{ inputs.boot_pristine && '' || 'macos14' }}",
             "seed": "",
             "control": true,
-            "timeout": 90
+            "timeout": ${{ inputs.boot_pristine && 30 || 90 }}
           }
         ]

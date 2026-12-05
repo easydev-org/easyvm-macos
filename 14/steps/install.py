@@ -299,9 +299,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     # = DIAGNOSTIC: BOOT THE PRISTINE APPLE IMAGE AND REPORT WHAT THE SCREEN SHOWS ======
     #
-    # Reached when the file `boot-pristine` exists in the work dir (or EASYVM_14_BOOT=pristine).
-    # A FILE is the trigger because stage-python passes only fixed `--var`s; the prepare job can
-    # `touch "$WORK/boot-pristine"` with no change to the shared workflow. It answers ONE question
+    # Reached when EASYVM_14_BOOT=pristine, which `14/steps/boot-pristine.py` sets and then calls
+    # this file's run(). It answers ONE question
     # and then stops: does the RAW
     # Sonoma Recovery reach its own menu on this machine? The patch is not applied, no 9p is
     # attached, no install is attempted. That is the only way to tell "the recovery image does not
@@ -310,7 +309,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # WHY THIS EXISTS AS A MODE AND NOT A LIVE EXPERIMENT: the answer was needed on a runner whose
     # console kept dying to easyvm#17 (a cancelled job does not kill qemu, so runners stayed held).
     # A property of the leg that a CI dispatch can reproduce is worth more than a one-off console.
-    if (work / "boot-pristine").exists() or os.environ.get("EASYVM_14_BOOT") == "pristine":
+    if os.environ.get("EASYVM_14_BOOT") == "pristine":
         log_step("DIAGNOSTIC: boot the PRISTINE Apple recovery (no patch, no 9p)")
         async with budget(BOOT_BUDGET, "boot the pristine Recovery image") as step:
             await vm.launch(disk=str(disk),
