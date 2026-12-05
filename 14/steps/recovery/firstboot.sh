@@ -32,6 +32,20 @@ echo "=== easyvm firstboot $(date) ===" >> "$LOG"
 
 log() { echo "[firstboot] $*" >> "$LOG"; }
 
+# BEACON FIRST, so a boot PROVES this daemon ran even if everything after it fails. The share is the
+# daemon's HTTP /shared/ (the only channel reachable from the installed system); a POST of a marker
+# file is a 200 the host can read back. This also tells us the timing the daemon starts at.
+BEACON="firstboot-$(date +%s)"
+printf '%s\n' "FIRSTBOOT-BEACON $BEACON" > /tmp/fb-beacon 2>/dev/null || :
+curl -fsS --max-time 10 -X POST --data-binary "BEACON $BEACON $(date)" "$SHARE/firstboot-beacon" >/dev/null 2>&1 || \
+    echo "beacon POST failed" >> "$LOG"
+
+# SUPPRESS SETUP ASSISTANT AS EARLY AS WE CAN: this daemon runs before the loginwindow/Setup Assistant
+# session, so writing .AppleSetupDone here (on the DATA volume, at runtime) is what actually skips it.
+mkdir -p /private/var/db 2>/dev/null || :
+: > /private/var/db/.AppleSetupDone 2>/dev/null && log "wrote .AppleSetupDone at first boot" || :
+chmod 0644 /private/var/db/.AppleSetupDone 2>/dev/null || :
+
 # the share may not be up at the first instant of the first boot either
 log "waiting for the share"
 n=0

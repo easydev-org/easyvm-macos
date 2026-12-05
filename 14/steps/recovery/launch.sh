@@ -393,10 +393,13 @@ fi
 # and /Library firmlink to the DATA volume, which only exists AFTER startosinstall prepares. So the
 # Setup Assistant markers and the firstboot LaunchDaemon must be written NOW, into
 # "Macintosh HD - Data", in the reboot window (--rebootdelay 300 gives 5 minutes).
+report "POSTWAIT-VOLS: $(ls /Volumes 2>/dev/null | tr '\n' ' ')"
+diskutil mount "/Volumes/Macintosh HD - Data" >/dev/null 2>&1 || :
 DATA_VOL=""
 for cand in "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do
     [ -d "$cand/private/var" ] && { DATA_VOL="$cand"; break; }
 done
+report "POSTWAIT-DATA: ${DATA_VOL:-NONE}"
 if [ -n "$DATA_VOL" ]; then
     say "writing first-boot payload into $DATA_VOL"
     if mkdir -p "$DATA_VOL/private/var/db" "$DATA_VOL/Library/LaunchDaemons" "$DATA_VOL/Library/Application Support/easyvm" 2>>"$LOG"; then
