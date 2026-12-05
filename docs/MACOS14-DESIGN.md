@@ -328,3 +328,36 @@ qemu **10.0.13（pod，手工）能跑通到 STAGED**；qemu **11.1（daemon）g
    对比 10.0.13，确认是不是 qemu 版本改变了 OpenCore 的默认启动目标。
 
 这是目前唯一未破的点：runner 上 XNU 启动后没进入我们 patch 的 Recovery 启动脚本。
+
+## 2026-12-05 用 live control 在 runner 上实时定位：AMD 嵌套 KVM 无法引导 Sonoma Recovery
+
+用 `easydev-org/easyactions/control`（`matrix.control: true`，relay URL 是 stage-python@main 里的
+字面量，**不需要任何 secret/token**；operator 侧才用 token，且 token 只在本地、不入库）实时接入了
+跑着的 install job，直接对 daemon 发命令、截图。实测：
+
+- `matrix.control` 生效，operator 连上，能在 job 里跑命令、测 `/proc/cpuinfo`、看 qemu cmdline、截图。
+- **runner 是 AMD**：`/proc/cpuinfo` 显示 `AMD EPYC 9V74`，`lsmod` 是 `kvm_amd`。**本地 pod 是 Intel**
+  （`kvm_intel`）。
+- guest 屏幕实时可见：Apple logo + 进度条卡在 ~25%，两帧相隔 8 秒 `moved_fraction=0.0`，**真冻结**。
+- qemu 参数正确（`recovery.dmg` USB、`boot.img` OpenCore、`-fsdev/virtio-9p-pci` 都在），qemu CPU 48%、
+  console idle 300s+、`frame.changed=false`。
+
+### 逐一排除后：是 CPU 厂商 / 嵌套 KVM
+在**同一个 live runner** 上换 CPU 参数重新 launch，全部仍在 25% 冻结（9p log 始终空）：
+- `-cpu max,vendor=GenuineIntel,...`
+- `-cpu host,vendor=GenuineIntel,vmx=off,+invtsc`
+- dockur 的 AMD profile（`-spec-ctrl,+pcid,+invpcid,-tsc-deadline,+xsavec,+xsaves,...`，按 host flags 镜像）
+- 受支持的短 profile
+
+patch 也确认在镜像里（`mount_9p installstate` 命中 1 次）。所以卡的是**XNU 加载 Recovery ramdisk**
+这一步，与 patch/9p/参数无关；**同一镜像在 Intel pod 能起、在 AMD 嵌套 KVM runner 起不来**。
+
+### 结论
+GitHub 这些 runner 是 **AMD EPYC + nested KVM**。macOS 的 XNU（尤其 Sonoma 23.6）在此环境下引导
+Recovery 会卡死，换 qemu 的 `-cpu` 模型都没用。这不是本 leg 的代码问题。
+
+### 下一步方向
+1. **换 Intel runner**（self-hosted 或 GitHub 的 Intel 机型），这是最直接的——Intel 上已验证到 STAGED。
+2. 或验证 15/26 的成功 run 当时跑在 Intel 还是 AMD（若也是 AMD 且成功，则需对比它们的完整 qemu 参数
+   ——但 15 用的是 installed-disk，不是 recovery USB 引导）。
+3. 或换一个对 AMD 更友好的 macOS 版本/引导方式（如 OpenCore 的某些 quirk，但那是引导层深水区）。
