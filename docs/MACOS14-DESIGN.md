@@ -400,3 +400,35 @@ Sequoia 能起说明不是"AMD 完全不能跑 macOS"，而是 **Sonoma 这一�
 GitHub 免费 runner 这池是 AMD EPYC。**要在 AMD 上跑通 macOS 14，得换一个能在 AMD 引导的
 Sonoma 镜像/构建**（例如 easydiskbake 定制的 recovery、或不同的 board/版本），而不是我们这份
 直接取自 Apple `osrecovery` 的裸 BaseSystem.dmg。或者用 Intel runner。
+
+## 2026-12-05 ghactrl live console: 用 mdev3 实测，根因收窄到两处
+
+用新的 ghactrl 专用 console workflow（`console.yml`，将 agent 在前台跑、复现 install 栈）在真实
+AMD runner 上交互调试。**重大更正：之前"卡 Apple logo"不是引导失败**，而是 rc.cdrom.sh 起来后
+launch.sh 没真正跑起来。逐步实测：
+
+1. **`mount_9p installstate` 在 AMD 上成功**（bootstrap 里 `mount_9p; echo MOUNTRC=$?` →
+   PROBE.txt 写出 `MOUNTRC=0`）。9p mount 完全没问题。
+2. **rc.cdrom.sh 确实执行了**（它写出了 PROBE.txt）。之前 dbg.log/serial 一直空，是因为
+   `-chardev file,path=` 用了 client 路径，qemu 在 daemon 容器里打不开 —— 是诊断脚本的错，不是产品。
+3. **裸 `exec /Volumes/installstate/launch.sh` 不执行 launch.sh**（m14.log 无 LAUNCH-START）。
+   macOS 无法从 virtio-9p 上 execve 一个 `-rw-r--r--` 的脚本；`fmode=0755`、`security_model=mapped-xattr`
+   都试过仍不行。→ 9p 上的脚本不能被内核直接 exec。
+4. **`exec /bin/sh /Volumes/installstate/launch.sh` 能跑**（m14.log 出现 LAUNCH-START，找到
+   startosinstall，校验 flag，进入 "waiting for a target disk"）。
+5. **但 `exec /bin/sh` 起的进程里 `diskutil list physical` 永远报**
+   `DiskArbitration framework unavailable`（probe 实测 14 分钟不恢复）。docs 早先记过"fork 到子
+   shell 里 DA 不可用、同步在 rc.cdrom.sh 同一进程里 DA t=0 可用"——但 `exec /bin/sh` 虽然保住
+   PID，DA 仍不可用。
+
+### 结论与下一步（真正的岔路）
+- 9p **不能让内核直接 exec** 脚本（第 3 点），所以必须 `/bin/sh launch.sh`；
+- 但那样 DA 起不来（第 5 点），`diskutil` 全部不可用，无法选盘/抹盘。
+
+两条可行方向：
+- **A**：让 launch.sh 在 `/bin/sh` 下也能拿到 DA —— 例如在脚本里显式
+  `/usr/sbin/diskarbitrationd` 或等 recovery 的 `com.apple.diskarbitrationd` launchd 起来；
+  或所有 diskutil 调用避免 `$(...)` 子 shell（改为重定向文件再读）。
+- **B**：放弃从 9p exec 脚本，改为把 launch.sh **拷到 guest 本地**（`cp /Volumes/installstate/launch.sh
+  /tmp/l.sh; chmod +x /tmp/l.sh; exec /tmp/l.sh`）——在 APFS/tmpfs 上可 exec，且是 rc.cdrom.sh 的
+  exec 进程，DA 按 docs 应可用。**这是最可能正确的修法。**
