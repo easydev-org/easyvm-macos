@@ -34,9 +34,33 @@ name: macos-14-install-python
 on:
   workflow_dispatch:
     inputs:
-      name:
-        description: "console name to join for live debugging (required by the control action)"
-        required: true
+      # = THE THREE ghactrl CONSOLE INPUTS, FILLED BY `ghactrl-cli dispatch` ==================
+      #
+      # `easydev-org/ghactrl/action@main` reads THESE EXACT NAMES from `github.event.inputs` (not
+      # from `with:`), so they must be declared here on the caller and cannot be `with:` values.
+      # An operator runs `ghactrl-cli dispatch --target macos --job <name>`, which mints the
+      # one-time secret, fetches the relay address from /info, and dispatches with all three. A
+      # plain `gh workflow run` without them leaves them empty; the action then refuses, but only
+      # when `control` is true - so a normal dispatch should also pass `control: false` (or
+      # `ghactrl-cli dispatch` is the only way anyone starts a console).
+      jobname:
+        description: "ghactrl console name (also the <jobname>.<visitor> subdomain)"
+        required: false
+        default: ""
+      secret:
+        description: "one-time ghactrl secret minted by `ghactrl-cli dispatch` (10 min, single use)"
+        required: false
+        default: ""
+      server:
+        description: "public wss:// relay a ghactrl agent dials (from the server's /info)"
+        required: false
+        default: ""
+      control:
+        description: >-
+          Open a ghactrl live console for this run (needs jobname/secret/server above). True is only
+          for debugging; a real install leaves it false and never opens a console.
+        type: boolean
+        default: false
       boot_pristine:
         description: >-
           DIAGNOSTIC ONLY. When true, install boots the UNPATCHED Apple Sonoma recovery (no 9p, no
@@ -138,7 +162,7 @@ jobs:
             "out": "macos14.raw",
             "publish": "${{ inputs.boot_pristine && '' || 'macos14' }}",
             "seed": "",
-            "control": true,
+            "control": ${{ inputs.control && 'true' || 'false' }},
             "timeout": ${{ inputs.boot_pristine && 30 || 90 }}
           }
         ]
