@@ -37,6 +37,14 @@ on:
       name:
         description: "console name to join for live debugging (required by the control action)"
         required: true
+      boot_pristine:
+        description: >-
+          DIAGNOSTIC ONLY. When true, install boots the UNPATCHED Apple Sonoma recovery (no 9p, no
+          install) and reports whether it reaches its own menu on this runner, saving the frame as
+          pristine-boot.png. It answers "does this machine boot Sonoma at all", apart from "does our
+          patch boot". Leave false for a real install.
+        type: boolean
+        default: false
       disks_repository:
         description: "the ghcr repository that holds the recovery image and the firmware"
         default: "easydev-org/easyvm-macos"
@@ -90,6 +98,14 @@ jobs:
             export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
             cd "$GITHUB_WORKSPACE"
             PYTHONUNBUFFERED=1 python3 14/steps/prepare.py --work "$GITHUB_WORKSPACE"
+            # THE DIAGNOSTIC TRIGGER. `install.py` reads this file (not an env var: stage-python
+            # passes only fixed `--var`s) and, when present, boots the pristine image instead of
+            # patching and installing. The prepare job runs BEFORE the install job and writes into
+            # the same shared workspace the install job sees.
+            if [ "${{ inputs.boot_pristine }}" = "true" ]; then
+              touch "$GITHUB_WORKSPACE/boot-pristine"
+              echo "marked boot-pristine: the install job will boot the RAW recovery and report"
+            fi
 
   install:
     needs: prepare

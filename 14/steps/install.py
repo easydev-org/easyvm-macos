@@ -49,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+import shutil
 
 from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
 from easyvm.progress import step as log_step
@@ -172,7 +173,8 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         # 9p is compiled in there. One argument is also one fewer thing the daemon's verbatim arg
         # pass-through can get wrong. `path=` is the DAEMON's name for the directory (qemu runs in
         # the daemon container), passed in `ninep_dir`.
-        "-virtfs", "local,path=%s,mount_tag=installstate,security_model=none" % ninep_dir,
+        *(["-virtfs", "local,path=%s,mount_tag=installstate,security_model=none" % ninep_dir]
+          if ninep_dir else []),
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
         # = A FILE-BACKED SERIAL, THE ONLY CHANNEL READABLE AFTER XNU ===================
@@ -295,6 +297,58 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     out = work / os.environ.get("out", "macos14.raw")
 
+    # = DIAGNOSTIC: BOOT THE PRISTINE APPLE IMAGE AND REPORT WHAT THE SCREEN SHOWS ======
+    #
+    # Reached when the file `boot-pristine` exists in the work dir (or EASYVM_14_BOOT=pristine).
+    # A FILE is the trigger because stage-python passes only fixed `--var`s; the prepare job can
+    # `touch "$WORK/boot-pristine"` with no change to the shared workflow. It answers ONE question
+    # and then stops: does the RAW
+    # Sonoma Recovery reach its own menu on this machine? The patch is not applied, no 9p is
+    # attached, no install is attempted. That is the only way to tell "the recovery image does not
+    # boot here" apart from "our patch does not boot here" - and the two demand different fixes.
+    #
+    # WHY THIS EXISTS AS A MODE AND NOT A LIVE EXPERIMENT: the answer was needed on a runner whose
+    # console kept dying to easyvm#17 (a cancelled job does not kill qemu, so runners stayed held).
+    # A property of the leg that a CI dispatch can reproduce is worth more than a one-off console.
+    if (work / "boot-pristine").exists() or os.environ.get("EASYVM_14_BOOT") == "pristine":
+        log_step("DIAGNOSTIC: boot the PRISTINE Apple recovery (no patch, no 9p)")
+        async with budget(BOOT_BUDGET, "boot the pristine Recovery image") as step:
+            await vm.launch(disk=str(disk),
+                            args=install_args(str(disk), str(recovery), str(boot),
+                                              str(rom), str(variables), ""),
+                            overlay=False, timeout_sec=BOOT_BUDGET)
+            step.note("qemu answered")
+        for _ in range(6):
+            await vm.key("ret")
+            await asyncio.sleep(5)
+        # Watch the frame for a window wide enough for a menu to appear, then keep the LAST frame
+        # as `pristine-boot.png` so the answer travels with the artifact even on a failed leg.
+        import numpy as np
+        from PIL import Image
+        import io
+        deadline = asyncio.get_event_loop().time() + 10 * 60
+        best = -1.0
+        while asyncio.get_event_loop().time() < deadline:
+            frame = await vm.screenshot()
+            arr = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+            mean = float(arr.mean())
+            best = max(best, mean)
+            (work / "pristine-boot.png").write_bytes(frame.png)
+            step.note("pristine screen mean %.1f (menu ~23.8, logo ~0.6), best %.1f" % (mean, best))
+            # A menu is the bright, populated frame; the Apple logo is nearly black. 8.0 is far
+            # above every logo sample (0.6) and below every menu sample (23.8), so one threshold
+            # separates them without a second picture to compare against.
+            if mean >= 8.0:
+                log_step("DIAGNOSTIC RESULT", "pristine recovery reached a populated screen "
+                         "(mean %.1f) - the image BOOTS here" % mean)
+                await vm.stop()
+                return
+            await asyncio.sleep(10)
+        log_step("DIAGNOSTIC RESULT", "pristine recovery never left the logo (best mean %.1f) - the "
+                 "image does NOT boot here" % best)
+        await vm.stop()
+        return
+
     # = THE 9p DIRECTORY: STAGE FIRST, THEN PATCH, THEN BOOT ============================
     #
     # The daemon exports `<work>/installstate` as the 9p mount `installstate`. The DAEMON sees `work`
@@ -309,6 +363,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # The patch is length-preserving inside a compressed run, so it can be checked by decoding the
     # run again - `patch_image` does that and raises if it cannot read its own work back. It rewrites
     # rc.cdrom.sh to mount the 9p share and exec launch.sh off it (dockur's own bootstrap).
+    # KEEP A PRISTINE COPY BEFORE PATCHING. The patch is IN PLACE and, once applied, cannot be
+    # reversed (Apple's original comment block recompresses larger than its own slot, so a reverse
+    # patch has no room). Keeping the untouched bytes here is what lets a diagnostic boot the raw
+    # Apple image on the same machine - which is how we tell "the recovery image does not boot here"
+    # apart from "our patch does not boot here".
+    pristine = work / "recovery-pristine.dmg"
+    if not pristine.exists():
+        await asyncio.to_thread(shutil.copyfile, recovery, pristine)
     log_step("patch the recovery image", "mount installstate (9p) -> %s" % ninep_dir)
     await asyncio.to_thread(patch_image, str(recovery))
 
