@@ -9,14 +9,19 @@ is a comment header, and the very last thing that block's own path leads to is
 
 This tool replaces both:
 
-    rc.cdrom.sh's comment block   ->  one line that fetches a script over HTTP and runs it
+    rc.cdrom.sh's comment block   ->  a TWO-PASS bootstrap (see `bootstrap_line`)
     the string /usr/libexec/recoveryosd  ->  /private/etc/rc.cdrom.sh
 
-After the patch Recovery runs our script at the exact moment it would have drawn its menu, so the
-menu never appears and nothing has to be clicked. THAT is what makes this install unattended, and it
-is why the previous approach's conclusion - "Recovery cannot be injected into" - was half right: the
-read-only signed system volume cannot be modified, but the BOOT SCRIPT lives in a compressed block of
-the DMG, and that block is writable.
+The two rewrites work TOGETHER: on the first run the bootstrap falls through, letting rc.cdrom.sh's
+normal body start DiskArbitration and finally reach recoveryosd - which now points back at
+rc.cdrom.sh, so it re-enters; on that second entry the bootstrap mounts 9p and runs our install
+script, with DiskArbitration already up. Replacing only the recoveryosd string (or exec'ing on the
+first entry) is the bug that made `diskutil` fail with "DiskArbitration framework unavailable".
+
+So the menu never appears and nothing has to be clicked. THAT is what makes this install unattended,
+and it is why the previous approach's conclusion - "Recovery cannot be injected into" - was half
+right: the read-only signed system volume cannot be modified, but the BOOT SCRIPT lives in a
+compressed block of the DMG, and that block is writable.
 
 = THE REPLACEMENT MUST BE THE SAME LENGTH ===============================================
 
@@ -76,23 +81,42 @@ def _find_all(d: bytes, n: bytes):
 
 
 def bootstrap_line() -> bytes:
-    """The one line that replaces rc.cdrom.sh's header: mount the 9p share and exec our script.
+    """The line that replaces rc.cdrom.sh's header: TWO PASSES, because DiskArbitration must start.
 
-    = THIS IS dockur/macos's OWN BOOTSTRAP, AND 9p IS WHY IT WORKS HERE ==================
+    = WHY TWO PASSES, MEASURED ON THE RUNNER ============================================
 
-    MEASURED through Recovery's own Terminal, exhaustively: `/etc/rc.cdrom.sh` runs as an EXTREMELY
-    EARLY launchd job in which only shell builtins are reliable - `touch`, `curl`, `nohup` and
-    `launchctl submit` are all absent or not ready, anything long blocks the network from coming up,
-    and anything backgrounded is reaped when the job exits. So an HTTP fetch here cannot work.
+    The obvious bootstrap - `mount_9p ...; exec launch.sh` on the first entry - DOES NOT WORK here:
+    it hangs forever on "waiting for a target disk" because `diskutil list physical` answers
 
-    `mount_9p` is a KERNEL mount: it is available this early, needs no network and no userspace
-    daemon, and after it the installer script lives on a directory we can read with `cp`. That is
-    exactly why dockur's bootstrap is `mount_9p ... && exec launch.sh`, and this is the same line.
-    The `[ ! -e /tmp/m ]` guard stops a re-exec from starting a second install.
+        DiskArbitration framework unavailable ... booted in single-user mode
+
+    for the whole boot. MEASURED: `launchctl list` shows NO diskarbitrationd job at that moment, so
+    it can never be started either. The reason is that this patch ALSO rewrites `/usr/libexec/
+    recoveryosd` (rc.cdrom.sh's last step, which draws the menu) to point back at rc.cdrom.sh. If we
+    `exec` on the FIRST entry we REPLACE the `com.apple.recoveryosd` launchd job before it runs the
+    rest of its own sequence - and the DiskArbitration daemon is started as part of that sequence. So
+    DA never comes up, diskutil never works, and the install never begins.
+
+    = THE FIX: FIRST ENTRY FALLS THROUGH, SECOND ENTRY INSTALLS ========================
+
+        entry 1   no /tmp/m yet -> set /tmp/m and RETURN
+                  => rc.cdrom.sh continues its NORMAL body: mounts /, runs the launchd jobs that
+                     start DiskArbitration, and finally reaches `/usr/libexec/recoveryosd` - which we
+                     rewrote to `/private/etc/rc.cdrom.sh`, so it re-enters THIS script.
+        entry 2   /tmp/m exists -> mount 9p, run launch.sh in the SAME process
+                  => DiskArbitration is up now, so `diskutil` works and the unattended install runs.
+
+    MEASURED end-to-end on an AMD EPYC runner with this exact line: `/dev/disk0` selected, erased as
+    APFS "Macintosh HD", `startosinstall` copied the system (29.5 GiB allocated), SIGUSR1 -> payload
+    staged -> STAGED. The earlier `exec`-on-first-entry form never got past "waiting for a target
+    disk" on the same runner.
+
+    `exec /bin/sh /Volumes/installstate/launch.sh` (not a bare `exec launch.sh`): a virtio-9p file
+    cannot be execve'd - it comes back 0644 and the kernel refuses; `/bin/sh script` reads+interprets
+    it in this process, which is all we need (DA is already up, so no subshell/fork concern remains).
     """
-    body = (b'[ -e /tmp/m ]&&exit;:>/tmp/m;/sbin/mount_9p installstate;r=$?;'
-            b'for s in /dev/cu.*;do echo "9p rc=$r $(ls /Volumes)" >$s;done;'
-            b'exec /Volumes/installstate/launch.sh\n')
+    body = (b'if [ -e /tmp/m ];then /sbin/mount_9p installstate;'
+            b'exec /bin/sh /Volumes/installstate/launch.sh;fi;:>/tmp/m\n')
     if len(body) + 2 > len(SCRIPT_ORIGINAL):
         raise ValueError("bootstrap is %d bytes, the block only holds %d"
                          % (len(body), len(SCRIPT_ORIGINAL) - 2))
@@ -222,7 +246,7 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - the message is the product
         print("patch failed: %s" % exc, file=sys.stderr)
         return 1
-    print("patched %s to mount installstate (9p) and exec /Volumes/installstate/launch.sh"
+    print("patched %s: two-pass bootstrap (first entry falls through to start DiskArbitration, second mounts 9p and runs launch.sh)"
           % sys.argv[1])
     return 0
 

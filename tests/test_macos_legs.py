@@ -341,6 +341,25 @@ def test_every_stages_block_is_valid_json() -> None:
     import json
     import yaml
 
+    import re
+
+    def _strip_expressions(s: str) -> str:
+        # A GitHub `${{ ... }}` expression is substituted by the runner BEFORE the job reads the
+        # block, so a literal value (a bool, a string) stands in for it here. Without this, a
+        # legitimate `"timeout": ${{ inputs.boot_pristine && 30 || 90 }}` looks like invalid JSON to
+        # this test - but it is valid to GitHub. THE TEST'S REAL POINT is that the block has no `#`
+        # comment (a `#` in a YAML block scalar truncates it); substituting expressions keeps that
+        # check while allowing the expressions the workflow actually uses.
+        # `${{ ... && 'A' || 'B' }}` yields a string; `${{ ... && 30 || 90 }}` yields a number. A
+        # quoted `true`/`false`-style expression is rare here, so a bare number covers the numeric
+        # case and `""` the rest; the surrounding quotes in `"...": ${{..}}` are handled by mapping
+        # the whole expression to a number when it contains only digits/operators, else a string.
+        # Quoted `"${{ ... }}"` must stand in as a string (""); an unquoted `${{ ... }}` (a number
+        # input like timeout) stands in as 0. Handled in that order so a quoted one is consumed first.
+        s = re.sub(r'"\$\{\{[^}]*\}\}"', '""', s)
+        s = re.sub(r"\$\{\{[^}]*\}\}", "0", s)
+        return s
+
     problems = []
     for path in sorted(HERE.glob(".github/workflows/*-install-python.yml")):
         doc = yaml.safe_load(path.read_text())
@@ -349,7 +368,7 @@ def test_every_stages_block_is_valid_json() -> None:
             if stages is None:
                 continue
             try:
-                parsed = json.loads(stages)
+                parsed = json.loads(_strip_expressions(stages))
             except Exception as e:  # noqa: BLE001 - the message is the finding
                 problems.append("%s: job %s has unparseable stages: %s"
                                 % (path.name, job_name, str(e)[:90]))

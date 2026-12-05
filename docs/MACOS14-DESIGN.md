@@ -460,3 +460,31 @@ launch.sh 没真正跑起来。逐步实测：
 
 下一步最小实验：**bootstrap 里同步轮询，直到 `diskutil list physical` 不再含 "DiskArb"**，
 然后在同一个 exec 进程里（不是子 shell）做选盘/抹盘——验证「DA 就绪后本进程能否用 diskutil」。
+
+## 2026-12-05 突破：two-pass bootstrap，AMD 上端到端到 STAGED（29.5 GiB）✅
+
+在 ghactrl console（route C，v0.0.8）上实测通过。**根因**：`patch_recovery.py` 同时把
+`/usr/libexec/recoveryosd` 改写成 `/private/etc/rc.cdrom.sh`。原来的 bootstrap 在**第一次进入**
+就 `exec launch.sh`，等于在 `com.apple.recoveryosd` 这个 launchd job 走完它自己的启动序列**之前**
+就把它替换掉 —— 而 **DiskArbitration daemon 正是在那段序列里被 launchd 拉起来的**。所以 DA 永远
+不起来，`diskutil` 永远 `DiskArbitration framework unavailable`，安装卡在选盘。
+
+**修法（two-pass）**：
+- 第一次进入：只 `:>/tmp/m` 设 guard 后 **return（fall through）** → rc.cdrom.sh 正常跑完 body：
+  起 DiskArbitration，最后走到被改写的 `recoveryosd`（= rc.cdrom.sh）→ **重新进入本脚本**。
+- 第二次进入：`mount_9p installstate; exec /bin/sh /Volumes/installstate/launch.sh` → 此时 DA
+  已就绪，`diskutil` 可用，安装正常跑。
+- 用 `exec /bin/sh script` 而不是裸 `exec script`：virtio-9p 上的脚本是 0644，内核拒绝 execve。
+
+bootstrap 一行（107 字节，pad 到 301 保长度）：
+```
+if [ -e /tmp/m ];then /sbin/mount_9p installstate;exec /bin/sh /Volumes/installstate/launch.sh;fi;:>/tmp/m
+```
+
+**实测（AMD EPYC runner）**：`PROBE[0]=/dev/disk0 (internal, physical)` → `target is /dev/disk0` →
+`erasing /dev/disk0 as APFS "Macintosh HD"` → `target volume is mounted` →
+`starting startosinstall` → `INSTALLING` → `preparing done` → `first-boot payload staged` → **STAGED**。
+磁盘实测分配 **29.5 GiB / 128 GiB**（copy 真的发生了）。镜像 md5 `85a664b2`（pristine + two-pass patch）。
+
+至此：**macOS 14 (Sonoma) 在 AMD runner 上全自动安装跑通**。之前"AMD 卡引导 / Sonoma 不能跑 AMD"
+的结论**全部作废** —— 真因是我们自己的 patch 抢跑了 recoveryosd→DA 的启动序列。
