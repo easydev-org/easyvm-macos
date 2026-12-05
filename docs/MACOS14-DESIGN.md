@@ -244,3 +244,14 @@ launch.sh 从 `/Volumes/installstate` 用 `cp` 读 payload、`>>` 写状态，�
 ### 待 GitHub 上验证
 - daemon 容器里 qemu 的 `-fsdev path=` 必须指向 daemon 看到的目录（`EASYVM_DAEMON_WORK=/work` → `/work/installstate`）；workspace 已挂进 daemon。
 - 下一步：提交、在 runner 上跑 macos-14 leg，确认 9p 在 daemon 起的 qemu 里也通（本地是手工 qemu）。
+
+## 2026-12-05 GitHub 首跑 9p（run 47461019670）
+
+- qemu 收到了**正确的 9p 参数**（`-fsdev local,id=inst,path=/work/installstate,security_model=none` + `-device virtio-9p-pci,fsdev=inst,mount_tag=installstate`），`/work/installstate` 目录存在于 daemon。
+- qemu 正常启动（只有 spec-ctrl 警告，无致命错误），`qemu answered`。
+- 但 **9p log 30 分钟 0 字节**，launch.sh 没写。
+- console.log 里出现 `BdsDxe: No bootable option or device was found.`（一次），随后又有 `HANDOFF TO XNU`。
+- 关键差异：runner 上 `macos.vars` 是 **prepare 拉的原始模板**（`macos-firmware-15-vars`），而本地成功那次是**累积过的 vars**（带 recovery USB 的 boot entry）。原始模板下 OpenCore 的启动顺序不稳定（先 No bootable option，再重试到 XNU），客人没有稳定进入我们 patch 的 Recovery。
+
+### 结论
+9p 机制本身在本地端到端成立（到 STAGED）。runner 上卡在**更早的引导稳定性**：原始 `macos.vars` 下 OpenCore 对 recovery USB 的引导不确定。下一步应处理 vars/boot-entry（例如让 prepare 产出的 vars 预置 recovery 的 boot entry，或 boot 前做一次「进 picker 选 recovery」的可控步骤），而不是 9p 参数本身。
