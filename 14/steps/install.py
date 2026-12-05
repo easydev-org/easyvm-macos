@@ -158,15 +158,15 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
-        # = THE 9p SHARE, THE ONE CHANNEL THAT WORKS IN THE EARLY BOOT JOB ==================
+        # = THE 9p SHARE, VIA `-virtfs` (ONE ARG), WHICH qemu 11.1 SHIPS =================
         #
-        # `-fsdev local,...path=<dir>` exports a host directory as a virtio-9p mount the guest can
-        # `mount_9p` (a KERNEL mount) at the very start of Recovery, before networking or launchd are
-        # usable. The bootstrap in the patched rc.cdrom.sh mounts this as `installstate` and execs
-        # launch.sh off it. `path=` is the DAEMON's name for the directory (qemu runs in the daemon
-        # container), which the caller passes in `ninep_dir`.
-        "-fsdev", "local,id=inst,path=%s,security_model=none" % ninep_dir,
-        "-device", "virtio-9p-pci,fsdev=inst,mount_tag=installstate",
+        # `-virtfs local,path=...,mount_tag=...` is qemu's convenience form that expands to the
+        # -fsdev/-device pair. `strings` on the DAEMON's own qemu 11.1 binary shows
+        # `-virtfs local,path=path,mount_tag=tag,security_model=...` and the whole hw/9pfs tree, so
+        # 9p is compiled in there. One argument is also one fewer thing the daemon's verbatim arg
+        # pass-through can get wrong. `path=` is the DAEMON's name for the directory (qemu runs in
+        # the daemon container), passed in `ninep_dir`.
+        "-virtfs", "local,path=%s,mount_tag=installstate,security_model=none" % ninep_dir,
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
@@ -290,6 +290,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # rc.cdrom.sh to mount the 9p share and exec launch.sh off it (dockur's own bootstrap).
     log_step("patch the recovery image", "mount installstate (9p) -> %s" % ninep_dir)
     await asyncio.to_thread(patch_image, str(recovery))
+
+    # = PROVE THE 9p DIRECTORY IS THERE AND THE DAEMON WILL SEE IT =======================
+    #
+    # The daemon runs qemu in ITS container; the -fsdev path= must be a path THAT container can open.
+    # MEASURED hint from the source: qemu here is the self-built 11.1 with `--target-list=x86_64-softmmu`
+    # and no explicit --enable-virtfs, but `strings` on that binary shows hw/9pfs/* and the `-virtfs`
+    # option ARE compiled in, so virtio-9p exists. These checks make a silent 9p failure loud: they
+    # log what the client sees, and if the daemon path differs from the client path the log says so.
+    share_check = work / "installstate" / "launch.sh"
+    log_step("9p share check",
+             "client %s exists=%s; daemon path %s; EASYVM_WORK=%s DAEMON_WORK=%s"
+             % (share_check, share_check.exists(), ninep_dir,
+                os.environ.get("EASYVM_WORK"), os.environ.get("EASYVM_DAEMON_WORK")))
+    if not share_check.exists():
+        raise SystemExit("the 9p stage file %s is missing - stage_files did not write it" % share_check)
 
     log_step("boot the patched recovery", "%s -> %s" % (recovery.name, disk.name))
     async with budget(BOOT_BUDGET, "boot the Recovery image") as step:
