@@ -95,7 +95,7 @@ def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
     ]
 
 
-async def wait_for_agent(vm: AsyncEasyVM, step) -> str:
+async def wait_for_agent(vm: AsyncEasyVM, step, step_work) -> str:
     """Poll the reverse agent until `/healthz` answers. The guest dials IN; we just wait for it.
 
     MEASURED SHAPE: the agent is started by the first-boot daemon inside the freshly booted system,
@@ -109,7 +109,18 @@ async def wait_for_agent(vm: AsyncEasyVM, step) -> str:
     # installs the agent -> it dials), so an exception here is "not yet", not a failure. MEASURED: the
     # first version let that exception escape and the smoke "failed in 112s" on the very first poll.
     from easyvm import EasyVMError
+    n = 0
     while True:
+        # KEEP A FRAME OF THE BOOT, ONCE A MINUTE. When the agent never dials in, the screen is the
+        # only evidence of WHY - an Apple logo that never leaves, a panic, a bootloop - and a failed
+        # smoke with no picture is a dead end. `smoke-boot-NN.png` lands in the artifact.
+        n += 1
+        if n == 1 or n % 4 == 0:
+            try:
+                frame = await vm.screenshot()
+                (step_work / ("smoke-boot-%02d.png" % n)).write_bytes(frame.png)
+            except Exception as e:  # noqa: BLE001 - a missing frame must not stop the wait
+                step.note("no frame yet: %s" % str(e)[:80])
         try:
             r = await vm.agent("/healthz", timeout=20)
         except EasyVMError as e:
@@ -152,7 +163,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # = THE CLAIM: THE AGENT IS RUNNING INSIDE THE BOOTED SYSTEM ======================
         log_step("wait for easyvm-agent inside the booted system")
         async with budget(AGENT_BUDGET, "easyvm-agent to answer /healthz") as step:
-            await wait_for_agent(vm, step)
+            await wait_for_agent(vm, step, work)
 
         # = AND IT CAN RUN A COMMAND - the thing "drive it after the desktop" means =======
         log_step("run a command through the agent")
