@@ -281,10 +281,11 @@ prepare_first_boot() {
     # does exactly this split: skipsetup.pkg at prepare time (it only lays marker files), and
     # admin.pkg at FIRST BOOT (its firstboot/launch.sh waits for the user db, then `installer -pkg`
     # admin). So admin.pkg is staged as a FILE for the first-boot daemon, not run here.
-    say "installing skipsetup.pkg into $TARGET_VOL"
-    /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
-        { report "STAGE-FAIL skipsetup.pkg"; return 1; }
-    report "SKIPSETUP-OK"
+    # skipsetup.pkg is passed to startosinstall with --installpackage (see below), NOT installed here:
+    # MEASURED, `installer -pkg` at this SIGUSR1 moment wrote .AppleSetupDone to /Volumes/Macintosh HD
+    # and it WAS visible then (MARKER-VISIBLE), yet the booted system still showed Setup Assistant -
+    # startosinstall builds/replaces the boot volume after this window, so a USR1 write is discarded.
+    # `--installpackage` makes it part of the install transaction, into the final volume.
 
     # THE FIRST-BOOT LAUNCHDAEMON + admin.pkg, staged as files. The daemon runs at the real first
     # boot: it installs admin.pkg (now that dslocal exists) and then our agent.
@@ -316,6 +317,7 @@ trap 'say "startosinstall signalled: preparing done"; if prepare_first_boot; the
 say "starting startosinstall on $TARGET_VOL"
 report "INSTALLING"
 "$S" --volume "$TARGET_VOL" --agreetolicense \
+     --installpackage "$SHARE/skipsetup.pkg" \
      --rebootdelay 300 --pidtosignal $$ &
 INSTALL_PID=$!
 
