@@ -103,14 +103,22 @@ async def wait_for_agent(vm: AsyncEasyVM, step) -> str:
     org.easyvm.firstboot -> it fetching the agent over HTTP -> installing it -> the agent dialing the
     daemon. That is minutes, not seconds, hence AGENT_BUDGET.
     """
+    # `vm.agent` RAISES `EasyVMError("agent healthz: the guest agent has not connected yet")` while
+    # the guest is still booting - the daemon has the reverse listener but nobody has dialled in. That
+    # is the NORMAL early state for minutes (power-on -> OpenCore -> XNU -> userspace -> firstboot
+    # installs the agent -> it dials), so an exception here is "not yet", not a failure. MEASURED: the
+    # first version let that exception escape and the smoke "failed in 112s" on the very first poll.
+    from easyvm import EasyVMError
     while True:
-        r = await vm.agent("/healthz", timeout=20)
+        try:
+            r = await vm.agent("/healthz", timeout=20)
+        except EasyVMError as e:
+            step.note("waiting for easyvm-agent to dial in: %s" % str(e)[:120])
+            await asyncio.sleep(15)
+            continue
         if r.status == 200 and (r.output.strip() or ""):
             step.note("the agent answered /healthz: %r" % r.output[:80])
             return r.output
-        # `vm.agent` returns status 0 with the daemon's own `Error` in `output` when there is no
-        # reverse listener yet (the guest has not dialled in) - that is the normal early state, so
-        # keep waiting, but SAY what it returned so a real daemon error is visible in the log.
         step.note("waiting for easyvm-agent to dial in (status %s): %s"
                   % (r.status, (r.output or "").strip()[:120]))
         await asyncio.sleep(15)
