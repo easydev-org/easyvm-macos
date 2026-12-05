@@ -511,3 +511,35 @@ if [ -e /tmp/m ];then /sbin/mount_9p installstate;exec /bin/sh /Volumes/installs
 
 **结论：macOS 14 (Sonoma) 在 AMD EPYC GitHub runner 上全自动安装（无 GUI 点击）端到端跑通，
 128 GiB bare sparse raw，到 STAGED 并能在 console 里 PASS。**
+
+## 2026-12-06 smoke 结果：盘能装、能进系统，但停在「设置助手」，agent 没起
+
+做了 `macos-14-smoke.yml` + `14/steps/smoke.py`：拉已发布的 `macos14` 盘 → 启动 → 等 agent
+反向连上 daemon（172.30.0.1:47590）→ `/healthz`、`/exec`。
+
+**实测（run 47544809326，帧 page-boot-76.png）**：盘**确实能启动**，一直开到 macOS 的
+**「选择国家或地区」设置助手**（画面亮、是完整 macOS UI，不是 Apple logo、不是 bootloop）。
+所以 **Sonoma 装完能在 AMD 上引导进系统** —— 这一点 ✅。
+
+**但两个问题**：
+1. **设置助手出现了** → `prepare_first_boot` 写的 `.AppleSetupDone` 没生效（否则应直接进桌面）。
+2. **agent 没连上** → `org.easyvm.firstboot` LaunchDaemon 没把 agent 装上/跑起来。smoke 等了
+   20 分钟 `/healthz` 一直 "guest agent has not connected yet"，最后 FAILED（这是**正确的失败**
+   —— smoke 机制本身работает，如实反映"agent 不可用"）。
+
+**根因推断**：`prepare_first_boot` 在 `startosinstall` 的 SIGUSR1（"preparing done"）时刻写首启
+payload 到 `$TARGET_VOL/private/var/db/` 等。但那时卷可能还在"准备中"，随后 startosinstall 完成
+安装、重建/提交 Data 卷时**把我们写的文件覆盖了** —— 所以 `.AppleSetupDone` 和 agent 的
+LaunchDaemon 都不在最终系统里。dockur 是在不同的、更靠后的时机写这些的。
+
+**另外**：`stage_files` 之前只把 agent 放进 9p，firstboot 却从 HTTP `/shared/` 取 —— 已在
+install.py 补 `put_share`；smoke 也在自己 run 的 share 里 `put_share` 了 agent（run 47544809326）。
+但即便 share 有 agent，**firstboot daemon 本身没跑起来**（因为 plist 也没写进系统），所以仍连不上。
+
+### 下一步（要修首启注入时机）
+- 在 `startosinstall` **真正复制完成之后**（不是 preparing done）把 payload 写进目标卷；或
+- 改用 `startosinstall --installpackage` 挂一个 signed pkg 在真正的安装阶段落文件；或
+- 首启用一条更晚的钩子（往目标卷的 LaunchDaemons 放，但要在 Data 卷定型之后写）。
+
+**当前结论**：安装 + 引导 ✅；「进桌面后用 agent 执行指令」❌ **尚未达成** —— 卡在首启 payload
+没落到最终系统里（设置助手未跳过、agent 未安装）。smoke 已能如实检出这一点。
