@@ -233,7 +233,25 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
         (share / name).write_bytes(body)
     # an empty status file the guest appends to; read back locally by wait_for_marker.
     (share / "m14.log").write_text("")
-    log_step("staged %d files for 9p" % len(payloads))
+
+    # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
+    #
+    # Recovery reads everything it needs off the 9p mount, so the files above go there. But the
+    # FIRST-BOOT daemon runs INSIDE THE INSTALLED SYSTEM, where there is no 9p mount and no recovery
+    # - it fetches the agent with `curl "$SHARE/easyvm-agent-macos-amd64"` where SHARE is the
+    # daemon's HTTP `/shared/` (`172.30.0.1:8080/shared`). MEASURED gap: `stage_files` only ever
+    # wrote the 9p directory, so that curl answered 404 and firstboot could never install the agent -
+    # a disk that reaches STAGED and boots to a desktop with no agent and therefore no `/exec`.
+    #
+    # `put_share` POSTs into the same host directory the daemon serves `/shared/` from, so the file
+    # firstboot asks for is the file we staged here. (The m14.log it probes for also has to exist at
+    # that URL, so it is written there too - an empty file is a valid 200.)
+    if agent.exists():
+        url = await vm.put_share(agent.name, agent.read_bytes())
+        log_step("agent is reachable over the HTTP share", url)
+    await vm.put_share("m14.log", "")
+
+    log_step("staged %d files for 9p (+agent over HTTP)" % len(payloads))
     return share
 
 

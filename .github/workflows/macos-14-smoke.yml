@@ -1,0 +1,80 @@
+name: macos-14-smoke
+
+# DOES THE PUBLISHED macOS 14 DISK BOOT, AND CAN THE AGENT INSIDE IT RUN A COMMAND?
+#
+# = THE CLAIM THE INSTALL LEG CANNOT MAKE ==============================================
+#
+# `macos-14-install-python` stops at STAGED: the system is copied and the first-boot payload is in
+# place, but the disk has never been BOOTED. A disk can install, publish, and then boot to a desktop
+# with NO `easyvm-agent` running - in which case nothing can ever drive it. That is exactly the gap a
+# real one was found in: `install.py` staged the agent only into the 9p share, and the first-boot
+# daemon fetches it over the HTTP share, so the disk would reach STAGED and then have no agent.
+#
+# This workflow makes the claim a person actually cares about: boot the PUBLISHED disk, wait for the
+# agent's reverse connection to arrive at the daemon (172.30.0.1:47590), then run a command through
+# it (`vm.agent("/exec")`) and keep a picture of the desktop.
+#
+# IT PUBLISHES NOTHING. `out:` is empty, so stage-python reports "no disk to publish" and the only
+# artifacts are the recording and `smoke-desktop.png`. It reads the tag the install leg published and
+# writes nothing, so it is safe to run at any time.
+#
+# NO PREPARE JOB: the smoke pulls the already-published disk and the firmware straight from ghcr. It
+# does not need recovery.dmg or the agent as separate tags - the disk already carries the installed
+# system, and its first-boot daemon fetches the agent from the daemon's HTTP share at boot.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: >-
+          the PUBLISHED disk to boot. Empty uses the tag this repository's install leg publishes
+          (`macos14`).
+        default: "macos14"
+      disks_repository:
+        description: "the ghcr repository that holds the disk and the firmware"
+        default: "easydev-org/easyvm-macos"
+      daemon_image_tag:
+        description: "the easyvm daemon image (must carry the reverse agent listener)"
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        description: "the easyvm-client image the steps run from"
+        default: "v0.0.5-raw"
+
+concurrency:
+  group: macos-14-smoke
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  smoke:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: macos-14-smoke
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "macos-14-smoke",
+            "script": "14/steps/smoke.py",
+            "assets": {
+              "disk.raw": "${{ inputs.from_tag }}",
+              "boot.img": "macos-firmware-15-boot",
+              "macos.rom": "macos-firmware-15-rom",
+              "macos.vars": "macos-firmware-15-vars"
+            },
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 60
+          }
+        ]
