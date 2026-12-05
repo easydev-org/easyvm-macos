@@ -294,40 +294,79 @@ prepare_first_boot() {
     return 0
 }
 
-# SIGUSR1 FROM startosinstall MEANS "PREPARE DONE, TARGET STILL MOUNTED" ================
+# = SIGUSR1 FROM startosinstall MEANS "PREPARE DONE, TARGET STILL MOUNTED" ==============
 #
-# The trap writes the payload and signals the installer to drop its reboot delay. If writing fails it
-# signals anyway but records the failure, so the host sees a failed install rather than a boot that
-# silently lacks an account.
-trap 'say "startosinstall signalled: preparing done"; if prepare_first_boot; then say "first-boot payload staged"; report "STAGED"; kill -USR1 "$INSTALL_PID" 2>/dev/null || :; else say "FAILED to stage first-boot payload"; report "FAILED staging"; kill -USR1 "$INSTALL_PID" 2>/dev/null || :; fi' USR1
+# THE INSTALLER RUNS IN A BACKGROUND BOOTSTRAPPER, NOT IN THIS SHELL'S TRAP. MEASURED THE HARD WAY:
+# calling `installer -pkg ... -target "$TARGET_VOL"` inside the USR1 trap of THIS shell deadlocked -
+# the trap ran, but `installer` blocked (it needs the shell to keep servicing wait()), so `report
+# STAGED` after it never ran and the host sat at INSTALLING for 25+ minutes with the copy already
+# done. dockur/macos avoids exactly this by giving startosinstall a SEPARATE helper PID (--pidtosignal
+# "$BOOTSTRAPPER_PID"): the helper is a background subshell with its own USR1 trap that runs
+# `installer`, signals success through marker FILES, and the MAIN shell only polls those files and
+# then releases the reboot delay. This is that structure.
+BOOTSTRAP_READY="$SHARE/.bootstrap.ready"
+BOOTSTRAP_DONE="$SHARE/.bootstrap.done"
+BOOTSTRAP_FAILED="$SHARE/.bootstrap.failed"
+rm -f "$BOOTSTRAP_READY" "$BOOTSTRAP_DONE" "$BOOTSTRAP_FAILED"
+
+run_bootstrapper() {
+    trap '
+        say "startosinstall signalled: preparing done"
+        if prepare_first_boot; then
+            say "first-boot payload staged"; report "STAGED"; : > "$BOOTSTRAP_DONE"
+        else
+            say "FAILED to stage first-boot payload"; report "FAILED staging"; : > "$BOOTSTRAP_FAILED"
+        fi
+        exit 0
+    ' USR1
+    : > "$BOOTSTRAP_READY"
+    while :; do sleep 60; done
+}
 
 say "starting startosinstall on $TARGET_VOL"
 report "INSTALLING"
+run_bootstrapper &
+BOOTSTRAPPER_PID=$!
+
+# wait for the helper to arm its trap before startosinstall can signal it
+n=0
+while [ ! -e "$BOOTSTRAP_READY" ]; do
+    n=$((n + 1))
+    [ "$n" -ge 10 ] && { kill "$BOOTSTRAPPER_PID" 2>/dev/null || :; fail "bootstrapper failed to initialize"; }
+    sleep 1
+done
+
 "$S" --volume "$TARGET_VOL" --agreetolicense \
-     --rebootdelay 300 --pidtosignal $$ &
+     --rebootdelay 300 --pidtosignal "$BOOTSTRAPPER_PID" &
 INSTALL_PID=$!
 
-wait "$INSTALL_PID"
-rc=$?
-# = `wait` RETURNS 138 WHEN THE USR1 TRAP INTERRUPTS IT, AND THAT IS NOT A FAILURE =====
-#
-# MEASURED while testing this script: `wait` in a shell that has a USR1 trap returns 128+10=138 the
-# moment the trap runs - even though the child is still alive and will exit 0. Taken at face value
-# that reads as "startosinstall exited 138" and fails an install that is WORKING. So the exit code is
-# only trusted once the child is really gone; while it is still alive the wait is retried, and the
-# retry that finally reaps it carries the true status.
+# = WATCH THE HELPER, NOT STARTOSINSTALL ==============================================
+# startosinstall runs its prepare, then waits out --rebootdelay for a SIGUSR1 before rebooting; it
+# sends the helper PID a USR1 when prepare is done. We poll the helper's marker files (never the
+# shell's own trap, which is what deadlocked), release the reboot delay the moment the payload is in,
+# and only treat a non-zero startosinstall exit as failure.
 while kill -0 "$INSTALL_PID" 2>/dev/null; do
-    wait "$INSTALL_PID"
-    rc=$?
+    if [ -e "$BOOTSTRAP_DONE" ]; then
+        say "bootstrap installed; releasing startosinstall reboot delay"
+        kill -USR1 "$INSTALL_PID" 2>/dev/null || :
+        break
+    fi
+    if [ -e "$BOOTSTRAP_FAILED" ]; then
+        say "ERROR: bootstrap failed; cancelling prepared install"
+        kill "$INSTALL_PID" 2>/dev/null || :
+        kill "$BOOTSTRAPPER_PID" 2>/dev/null || :
+        fail "bootstrap installation failed"
+    fi
+    sleep 1
 done
-say "startosinstall exited $rc"
+
+wait "$INSTALL_PID"; rc=$?
+kill "$BOOTSTRAPPER_PID" 2>/dev/null || :
 if [ "$rc" -ne 0 ]; then
     report "FAILED startosinstall exited $rc"
     fail "startosinstall exited $rc"
 fi
 
-# startosinstall has prepared everything and is waiting out its reboot delay; the trap above has
-# already written the payload. Nothing more to do here - the VM reboots into the installed system.
 report "PREPARED"
 say "prepared; waiting for reboot"
 while :; do sleep 60; done
