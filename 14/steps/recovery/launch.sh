@@ -281,6 +281,49 @@ prepare_first_boot() {
     # does exactly this split: skipsetup.pkg at prepare time (it only lays marker files), and
     # admin.pkg at FIRST BOOT (its firstboot/launch.sh waits for the user db, then `installer -pkg`
     # admin). So admin.pkg is staged as a FILE for the first-boot daemon, not run here.
+    # = TRY THE DATA VOLUME FIRST: mount it and write the payload where the booted system reads it ==
+    #
+    # The booted system's /private/var and /Library live on "Macintosh HD - Data". At SIGUSR1 the
+    # volume GROUP may exist but the Data volume is not auto-mounted. Mount it and write there; if it
+    # is not there yet, fall through to the --installpackage path.
+    for cand in "/Volumes/Macintosh HD - Data" "$TARGET_VOL"; do
+        diskutil mount "$cand" >/dev/null 2>&1 || :
+    done
+    DV=""
+    for cand in "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do
+        [ -d "$cand/private/var" ] && { DV="$cand"; break; }
+    done
+    # WAIT for the Data volume: MEASURED DV-NONE right at SIGUSR1, but startosinstall creates the
+    # volume group as prepare completes and holds a --rebootdelay, so the Data volume appears within
+    # seconds. Poll for it (up to ~2 min), mount, and write the payload THERE.
+    i=0
+    while [ "$i" -lt 60 ]; do
+        for cand in "/Volumes/Macintosh HD - Data"; do
+            diskutil mount "$cand" >/dev/null 2>&1 || :
+        done
+        DV=""
+        for cand in "/Volumes/Macintosh HD - Data"; do
+            [ -d "$cand/private/var" ] && { DV="$cand"; break; }
+        done
+        [ -n "$DV" ] && break
+        i=$((i + 1))
+        sleep 2
+    done
+    if [ -n "$DV" ]; then
+        report "DV-FOUND $DV (after ${i}x2s)"
+        mkdir -p "$DV/private/var/db" "$DV/Library/LaunchDaemons" "$DV/Library/Application Support/easyvm" 2>/dev/null
+        : > "$DV/private/var/db/.AppleSetupDone" && chmod 0644 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null && report "DV-MARKER-OK" || report "DV-MARKER-FAIL"
+        cp "$SHARE/m14-firstboot.sh" "$DV/Library/Application Support/easyvm/firstboot.sh" 2>/dev/null && report "DV-FIRSTBOOT-OK" || report "DV-FIRSTBOOT-FAIL"
+        cp "$SHARE/org.easyvm.firstboot.plist" "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+        cp "$SHARE/admin.pkg" "$DV/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
+        cp "$SHARE/easyvm-agent-macos-amd64" "$DV/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
+        chmod 0755 "$DV/Library/Application Support/easyvm/firstboot.sh" "$DV/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
+        chmod 0644 "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DV/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
+        chown -R 0:0 "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DV/Library/Application Support/easyvm" 2>/dev/null || :
+    else
+        report "DV-NONE (vols: $(ls /Volumes 2>/dev/null | tr '\n' ' '))"
+    fi
+
     # skipsetup.pkg is passed to startosinstall with --installpackage (see below), NOT installed here:
     # MEASURED, `installer -pkg` at this SIGUSR1 moment wrote .AppleSetupDone to /Volumes/Macintosh HD
     # and it WAS visible then (MARKER-VISIBLE), yet the booted system still showed Setup Assistant -
@@ -317,7 +360,6 @@ trap 'say "startosinstall signalled: preparing done"; if prepare_first_boot; the
 say "starting startosinstall on $TARGET_VOL"
 report "INSTALLING"
 "$S" --volume "$TARGET_VOL" --agreetolicense \
-     --installpackage "$SHARE/skipsetup.pkg" \
      --rebootdelay 300 --pidtosignal $$ &
 INSTALL_PID=$!
 
@@ -344,8 +386,36 @@ if [ "$rc" -ne 0 ]; then
     fail "startosinstall exited $rc"
 fi
 
-# startosinstall has prepared everything and is waiting out its reboot delay; the trap above has
-# already written the payload. Nothing more to do here - the VM reboots into the installed system.
+# = STARTOSINSTALL FINISHED: NOW THE DATA VOLUME EXISTS. WRITE THE PAYLOAD THERE. =========
+#
+# MEASURED: everything written to "/Volumes/Macintosh HD" during the USR1 prepare phase is DISCARDED -
+# that path is the pre-grouop System volume startosinstall rebuilds. The BOOTED system's /private/var
+# and /Library firmlink to the DATA volume, which only exists AFTER startosinstall prepares. So the
+# Setup Assistant markers and the firstboot LaunchDaemon must be written NOW, into
+# "Macintosh HD - Data", in the reboot window (--rebootdelay 300 gives 5 minutes).
+DATA_VOL=""
+for cand in "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do
+    [ -d "$cand/private/var" ] && { DATA_VOL="$cand"; break; }
+done
+if [ -n "$DATA_VOL" ]; then
+    say "writing first-boot payload into $DATA_VOL"
+    if mkdir -p "$DATA_VOL/private/var/db" "$DATA_VOL/Library/LaunchDaemons" "$DATA_VOL/Library/Application Support/easyvm" 2>>"$LOG"; then
+        : > "$DATA_VOL/private/var/db/.AppleSetupDone" && chmod 0644 "$DATA_VOL/private/var/db/.AppleSetupDone" || report "DATAFAIL setupdone"
+        cp "$SHARE/m14-firstboot.sh" "$DATA_VOL/Library/Application Support/easyvm/firstboot.sh" || report "DATAFAIL cp firstboot"
+        cp "$SHARE/org.easyvm.firstboot.plist" "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" || report "DATAFAIL cp plist"
+        cp "$SHARE/admin.pkg" "$DATA_VOL/Library/Application Support/easyvm/admin.pkg" || report "DATAFAIL cp admin"
+        cp "$SHARE/easyvm-agent-macos-amd64" "$DATA_VOL/Library/Application Support/easyvm/easyvm-agent-macos-amd64" || report "DATAFAIL cp agent"
+        chmod 0755 "$DATA_VOL/Library/Application Support/easyvm/firstboot.sh" "$DATA_VOL/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
+        chmod 0644 "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DATA_VOL/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
+        chown -R 0:0 "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DATA_VOL/Library/Application Support/easyvm" "$DATA_VOL/private/var/db/.AppleSetupDone" 2>/dev/null || :
+        [ -e "$DATA_VOL/private/var/db/.AppleSetupDone" ] && report "DATAVOL-DONE $DATA_VOL" || report "DATAVOL-MARKER-MISSING"
+    else
+        report "DATAFAIL mkdir $DATA_VOL"
+    fi
+else
+    report "DATAFAIL no data volume found (vols: $(ls /Volumes 2>/dev/null | tr '\n' ' '))"
+fi
+
 report "PREPARED"
 say "prepared; waiting for reboot"
 while :; do sleep 60; done

@@ -66,17 +66,25 @@ PACKAGEINFO = """<?xml version="1.0" encoding="utf-8"?>
 """
 
 POSTINSTALL = """#!/bin/sh
-# THE FIRSTBOOT PACKAGE'S POSTINSTALL - runs at the END of the install, in the target.
-# Fixes the file modes the LaunchDaemon and agent need (installer lays payload files 0644).
+# THE FIRSTBOOT PACKAGE'S POSTINSTALL — runs at the END of the install (via
+# startosinstall --installpackage), when the APFS volume GROUP exists. It writes the Setup Assistant
+# markers and the firstboot LaunchDaemon AGENT into the DATA volume (the writable volume the booted
+# system's /private/var and /Library firmlink to), so they survive to first boot.
 set -u
 T="${3:-/}"; [ "$T" = "/" ] && P="" || P="${T%/}"
-B="$P/Library/Application Support/easyvm"
-D="$P/Library/LaunchDaemons"
-[ -f "$D/org.easyvm.firstboot.plist" ] && chmod 0644 "$D/org.easyvm.firstboot.plist"
-[ -f "$B/firstboot.sh" ] && chmod 0755 "$B/firstboot.sh"
-[ -f "$B/easyvm-agent-macos-amd64" ] && chmod 0755 "$B/easyvm-agent-macos-amd64"
-[ -f "$B/admin.pkg" ] && chmod 0644 "$B/admin.pkg"
-chown -R 0:0 "$D/org.easyvm.firstboot.plist" "$B" 2>/dev/null || :
+# Prefer an explicit Data volume if present next to the target; else the target itself.
+DATA="$P"
+for cand in "$P" "${P%/} - Data" "/Volumes/Macintosh HD - Data"; do
+  [ -d "$cand" ] && [ -w "$cand" ] && { DATA="$cand"; break; }
+done
+mkdir -p "$DATA/private/var/db" "$DATA/Library/LaunchDaemons" "$DATA/Library/Application Support/easyvm" 2>/dev/null || :
+touch "$DATA/private/var/db/.AppleSetupDone" 2>/dev/null || :
+chmod 0644 "$DATA/private/var/db/.AppleSetupDone" 2>/dev/null || :
+B="$DATA/Library/Application Support/easyvm"
+[ -f "$B/firstboot.sh" ] && chmod 0755 "$B/firstboot.sh" 2>/dev/null || :
+[ -f "$B/easyvm-agent-macos-amd64" ] && chmod 0755 "$B/easyvm-agent-macos-amd64" 2>/dev/null || :
+[ -f "$DATA/Library/LaunchDaemons/org.easyvm.firstboot.plist" ] && chmod 0644 "$DATA/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+chown -R 0:0 "$DATA/private/var/db/.AppleSetupDone" "$B" "$DATA/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>/dev/null || :
 exit 0
 """
 
