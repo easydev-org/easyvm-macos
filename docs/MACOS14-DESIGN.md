@@ -379,3 +379,24 @@ Recovery 会卡死，换 qemu 的 `-cpu` 模型都没用。这不是本 leg 的�
 用 9p 传 payload，需另找通道（HTTP 在早期 job 不通；也许可写盘/或用 15 式的 GUI 但改成无人值守）。
 
 被 easyvm#17（cancel 不杀 qemu、占住 runner）反复打断，未跑到。下一次要做这个 A/B。
+
+## 2026-12-05 决定性对照：Sonoma(14) Recovery 在 Intel 能起、AMD 卡死；Sequoia(15) AMD 能起
+
+同一份 **pristine Sonoma recovery**、**逐字相同**的 15 参数：
+
+| 平台 | 结果 |
+|---|---|
+| **Intel pod**（qemu 10.0.13，kvm_intel） | ✅ 进 Recovery 菜单（`Reinstall macOS Sonoma`）|
+| **AMD runner**（easyvm qemu 11.1，kvm_amd，EPYC 9V74） | ❌ 卡 Apple logo，XNU 后用户态不 mount |
+| **Sequoia(15) 在 AMD runner** | ✅ 今天实测进菜单并开始安装 |
+
+在 AMD runner 上已排除：9p(去掉 -virtfs 仍卡)、`-cpu max/host/amd-profile/short`（全卡）、
+patch（recovery 里确认 patch 在）。
+
+⇒ **是 macOS 14 (Sonoma) 这版 Recovery/XNU 在 AMD EPYC 嵌套 KVM 上引导不了**，与代码/参数/9p 无关。
+Sequoia 能起说明不是"AMD 完全不能跑 macOS"，而是 **Sonoma 这一代内核的兼容问题**。
+
+### 这意味着
+GitHub 免费 runner 这池是 AMD EPYC。**要在 AMD 上跑通 macOS 14，得换一个能在 AMD 引导的
+Sonoma 镜像/构建**（例如 easydiskbake 定制的 recovery、或不同的 board/版本），而不是我们这份
+直接取自 Apple `osrecovery` 的裸 BaseSystem.dmg。或者用 Intel runner。
