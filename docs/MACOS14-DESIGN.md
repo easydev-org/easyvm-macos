@@ -488,3 +488,26 @@ if [ -e /tmp/m ];then /sbin/mount_9p installstate;exec /bin/sh /Volumes/installs
 
 至此：**macOS 14 (Sonoma) 在 AMD runner 上全自动安装跑通**。之前"AMD 卡引导 / Sonoma 不能跑 AMD"
 的结论**全部作废** —— 真因是我们自己的 patch 抢跑了 recoveryosd→DA 的启动序列。
+
+## 2026-12-05 最终验证：真实 install.py 全流程 PASSED（637s）✅✅
+
+用 ghactrl console（route C v0.0.8）跑**与 workflow 完全相同的** install.py（commit 1346db8）：
+
+```
+[13:28:29] LAUNCH-START
+[13:29:xx] INSTALLING        (two-pass 生效，DA 已起，erase+copy 开始)
+[13:51:xx] STAGED            (payload 就位，copy 完成)
+[14:21:10] target disk allocates 27799 MiB
+[14:21:10] the install is over (disk 27799 MiB allocated)
+[14:21:21] walkthrough install.py: PASSED in 637s
+```
+
+**两个 bug 都修好并验证**：
+1. `patch_recovery.py` two-pass bootstrap（让 DiskArbitration 起来）—— 镜像 md5 85a664b2。
+2. `install.py` 等 `STAGED` 而非 `PREPARED`：startosinstall 最后是**重启**，`report PREPARED`
+   （在 startosinstall 返回后才执行）在真实安装里永远不会写回 share；日志是
+   `LAUNCH-START / INSTALLING / STAGED` 然后机器重启。等 PREPARED 会永远等下去（实测 run
+   47520765969 卡在 waiting PREPARED，磁盘其实已满）。STAGED 才是"复制完成+首启 payload 就位"。
+
+**结论：macOS 14 (Sonoma) 在 AMD EPYC GitHub runner 上全自动安装（无 GUI 点击）端到端跑通，
+128 GiB bare sparse raw，到 STAGED 并能在 console 里 PASS。**
