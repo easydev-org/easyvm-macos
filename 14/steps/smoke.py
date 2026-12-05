@@ -118,7 +118,7 @@ async def wait_for_agent(vm: AsyncEasyVM, step, step_work) -> str:
         if n == 1 or n % 4 == 0:
             try:
                 frame = await vm.screenshot()
-                (step_work / ("smoke-boot-%02d.png" % n)).write_bytes(frame.png)
+                (step_work / ("page-boot-%02d.png" % n)).write_bytes(frame.png)
             except Exception as e:  # noqa: BLE001 - a missing frame must not stop the wait
                 step.note("no frame yet: %s" % str(e)[:80])
         try:
