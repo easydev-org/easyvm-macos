@@ -132,7 +132,14 @@ jobs:
         # THE FOREGROUND CONSOLE. This step blocks until the operator is done (or max-seconds ends),
         # and the operator drives the same stack set up above. It reads jobname/secret/server from
         # the DISPATCH inputs, so there is nothing to pass here but the release.
+        #
+        # `release` MUST MATCH THE RELAY'S PROTOCOL. Since "route C" the relay is a dumb byte pump and
+        # the agent is an agentkit server, so the agent's protocol IS the operator protocol: an agent
+        # from a different release than the CLI/relay connects but the handshake never completes
+        # (MEASURED: a v0.0.3 agent against the v0.0.6-era relay gave `start: ... i/o timeout` on
+        # every command). Bump this WITH the relay; v0.0.8 is the agentkit release and matches the
+        # current relay and `ghactrl-cli` v0.0.8 (agentkit client).
         with:
-          release: v0.0.6
+          release: v0.0.8
           proxy-target: ${{ inputs.proxy-target }}
           max-seconds: "9900"
