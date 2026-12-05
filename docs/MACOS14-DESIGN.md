@@ -581,3 +581,29 @@ predicate）但下载不到** —— `No product found`。这与 pkg / 首启注
 
 **当前状态**：dockur pkg 方案已实现并推 main，但**尚未在真机验证到**——被 startosinstall 的
 "No product found / 需要下载" 挡住。这不是 pkg 方案的错，是 startosinstall 这一步的独立问题。
+
+## 2026-12-05/06 (续) dockur pkg 也不能跳过设置助手的原因锁定
+
+在 ghactrl console 上把 install 跑到 STAGED（PASSED 566s，29 GiB），换 dockur 的 skipsetup.pkg 经
+`--installpackage` 传入；且已验证该 pkg 的 Payload 里**确实含** `./private/var/db/.AppleSetupDone`
+和 `.skipbuddy`（解 xar 确认）。但**启动后仍是「Select Your Country or Region」设置助手**。
+
+排查到的事实：
+1. USR1 时刻 `/Volumes` 只有 `Macintosh HD`、`Shared Support`、`Untitled`、`installstate` ——
+   **没有 `Macintosh HD - Data`**。说明 Data 卷是 startosinstall 之后才建。
+2. USR1 时把 `.AppleSetupDone` 写到 `/Volumes/Macintosh HD/private/var/db/` 后 `MARKER-VISIBLE`
+   就在，但**最终启动看不到**——startosinstall 之后重建/切换了启动卷。
+3. `--installpackage skipsetup.pkg` 同样无效（启动仍是设置助手）——要么这台 startosinstall 不认
+   `--installpackage`，要么 pkg 的 postinstall/payload 落在 System 卷而设置助手读的是 Data 卷。
+
+### 结论 + 正确修法方向
+**必须在 startosinstall 完成、Data 卷建好之后，把 payload 写进 Data 卷**（`/Volumes/Macintosh HD -
+Data/private/var/db/.AppleSetupDone` + `Library/LaunchDaemons/...`，这两个路径在启动系统里都
+firmlink 到 Data 卷）。两种实现：
+- **A（推荐）第一启 LaunchDaemon 自己做**：只要 firstboot 守护进程能在开机早期跑起来，它就能写
+  `.AppleSetupDone`、装 admin.pkg、装 agent——都在设置助手之前。前提是守护进程本身要落到 Data 卷。
+- **B 安装后二次进 Recovery**：install.py 在 STAGED 后，再启动一次 Recovery，挂载已装好的
+  `Macintosh HD - Data` 卷，把 marker + 守护进程 + admin.pkg + agent 写进去，报 POSTINSTALL-OK，
+  然后再 publish。需要解决「第二次启动时 OpenCore 会优先选已装盘」——用 recovery 自带 EFI 独立启动。
+
+下一步按 B 实现（可在 install.py 里控制），或先验证 A 的守护进程为何不跑（同样卡在写不到 Data 卷）。
