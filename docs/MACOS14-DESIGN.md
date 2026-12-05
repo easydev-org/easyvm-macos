@@ -277,3 +277,30 @@ STAGED**；runner 用 daemon 起的 qemu + `path=/work/installstate` 却无任�
   且 host 能 du/读），这是 XNU 之后唯一可靠的记录通道。
 - 或：确认 daemon 容器的 qemu 是否编译了 virtio-9p（`qemu-system-x86_64 -device virtio-9p-pci,help`
   在 daemon 镜像里跑一下）。
+
+## 2026-12-05 run 47469719276：一切都对，唯独 guest 的 mount_9p 在 runner 上不生效
+
+- `staged 6 files for 9p` ✓
+- `9p share check`: client `/__w/.../installstate/launch.sh` exists=True，daemon path `/work/installstate` ✓
+- qemu 收到 `-virtfs local,path=/work/installstate,mount_tag=installstate,security_model=none`
+- daemon qemu（自建 11.1，`strings` 确认含整个 hw/9pfs 与 `-virtfs`）✓
+- guest 到 `HANDOFF TO XNU` ✓
+- 但 LAUNCH-START 心跳 0 字节 → 我们的 bootstrap 那行（mount_9p + exec launch.sh）在 guest 里没有产生任何写入。
+
+### 已排除
+- 镜像不同：tag 的 sha256 与本地 Apple 下载**逐字节相同**
+- 9p 未编译：daemon qemu 11.1 明确含 hw/9pfs
+- 参数丢失：daemon verbatim 传参，-virtfs 原样到达 qemu
+- 路径错：client/daemon 路径都正确，文件存在
+- 网络/curl/launchd：已改用 9p，无关
+
+### 唯一剩下的差异
+qemu **10.0.13（pod，手工）能跑通到 STAGED**；qemu **11.1（daemon）guest 到 XNU 后 mount_9p 无任何写入**。
+要么 11.1 下 virtio-9p 的 PCI 拓扑/兼容性让 Sonoma Recovery 的 `mount_9p` 失败，要么 mount_9p 失败后
+`exec /Volumes/installstate/launch.sh` 静默退出。
+
+### 下一步（XNU 之后唯一可读的通道 = 目标盘）
+在 bootstrap 里，mount_9p 之后把 `echo $?`、`ls /Volumes`、`ls -la /Volumes/installstate` 写到**目标
+裸盘的固定偏移**（host 用 `dd` 读回）。这样下一次 run 一定能看到 mount_9p 的真实结果，而不是靠猜。
+或者：在 daemon 镜像里用 `-fsdev` 显式指定 `multidevs=remap`（qemu 11 对多设备共用 fsdev 的处理），
+或退回 `-device virtio-9p-pci` + 检查 qemu 11 是否要求 `-fsdev` 的 `fmode/dmode`。
