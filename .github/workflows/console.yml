@@ -133,6 +133,6 @@ jobs:
         # and the operator drives the same stack set up above. It reads jobname/secret/server from
         # the DISPATCH inputs, so there is nothing to pass here but the release.
         with:
-          release: v0.0.3
+          release: v0.0.6
           proxy-target: ${{ inputs.proxy-target }}
           max-seconds: "9900"
