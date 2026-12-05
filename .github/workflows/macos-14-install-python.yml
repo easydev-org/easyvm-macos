@@ -155,7 +155,6 @@ jobs:
             "out": "macos14.raw",
             "publish": "${{ inputs.boot_pristine && '' || 'macos14' }}",
             "seed": "",
-            "control": ${{ inputs.jobname != '' && 'true' || 'false' }},
             "timeout": ${{ inputs.boot_pristine && 30 || 90 }}
           }
         ]
