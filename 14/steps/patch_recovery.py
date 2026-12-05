@@ -75,34 +75,23 @@ def _find_all(d: bytes, n: bytes):
         start = o + 1
 
 
-def bootstrap_line(share_url: str) -> bytes:
-    """The one line that replaces rc.cdrom.sh's header: fetch our script and `exec` it.
+def bootstrap_line() -> bytes:
+    """The one line that replaces rc.cdrom.sh's header: mount the 9p share and exec our script.
 
-    = `exec`, NOT `sh`. THIS IS THE WHOLE DIFFERENCE, AND IT WAS MEASURED ON A BOOTED IMAGE ====
+    = THIS IS dockur/macos's OWN BOOTSTRAP, AND 9p IS WHY IT WORKS HERE ==================
 
-    MEASURED through Recovery's own Terminal on this very image:
+    MEASURED through Recovery's own Terminal, exhaustively: `/etc/rc.cdrom.sh` runs as an EXTREMELY
+    EARLY launchd job in which only shell builtins are reliable - `touch`, `curl`, `nohup` and
+    `launchctl submit` are all absent or not ready, anything long blocks the network from coming up,
+    and anything backgrounded is reaped when the job exits. So an HTTP fetch here cannot work.
 
-      * the UNPATCHED recovery.dmg boots to the Recovery menu (Restore / Reinstall / Safari /
-        Disk Utility) in about five minutes.
-      * the PATCHED image, with a bootstrap of the form `... && sh /tmp/m14.sh; ...`, FREEZES on the
-        Apple logo at ~25% of the boot bar and never reaches the menu.
-
-    The patch rewrites `rc.cdrom.sh`, and `rc.cdrom.sh` is what launchd runs as the
-    `com.apple.recoveryosd` job. A `sh /tmp/m14.sh` that runs and RETURNS lets rc.cdrom.sh CONTINUE
-    down its own boot sequence - `mount -u /`, rc.prelogindata, bs-early-tasks and the rest - from a
-    process that launchd started as the UI job, and that continuation is what hangs.
-
-    dockur/macos does not have this problem because its bootstrap is `... && exec launch.sh`: the
-    `exec` REPLACES the rc.cdrom.sh process outright, so the rest of rc.cdrom.sh never runs and the
-    UI job is simply our script now. This line does the same: retry the fetch (the network is not up
-    in the first second), and on success `exec sh /tmp/m14.sh` so our launch.sh owns the process and
-    runs the install to the reboot. There is no fallback on purpose - a fetch that never succeeds
-    leaves the job dead, which is the same outcome dockur accepts and is far better than a wedged
-    half-boot.
+    `mount_9p` is a KERNEL mount: it is available this early, needs no network and no userspace
+    daemon, and after it the installer script lives on a directory we can read with `cp`. That is
+    exactly why dockur's bootstrap is `mount_9p ... && exec launch.sh`, and this is the same line.
+    The `[ ! -e /tmp/m ]` guard stops a re-exec from starting a second install.
     """
-    body = ("n=0;while [ $n -lt 200 ];do "
-            "curl -fsS -m5 '%s/m14-launch.sh' -o /tmp/m14.sh&&exec sh /tmp/m14.sh;"
-            "n=$((n+1));sleep 3;done\n" % share_url.rstrip("/")).encode()
+    body = (b'[ ! -e /tmp/m ]&&{ /sbin/mount_9p installstate;exec '
+            b'/Volumes/installstate/launch.sh;};:>/tmp/m\n')
     if len(body) + 2 > len(SCRIPT_ORIGINAL):
         raise ValueError("bootstrap is %d bytes, the block only holds %d"
                          % (len(body), len(SCRIPT_ORIGINAL) - 2))
@@ -110,9 +99,9 @@ def bootstrap_line(share_url: str) -> bytes:
     return body + b"#" + b" " * (pad - 2) + b"\n"
 
 
-def patch_image(path: str, share_url: str) -> None:
-    """Patch `path` in place so Recovery runs a script fetched from `share_url`. Raises on any doubt."""
-    repl = bootstrap_line(share_url)
+def patch_image(path: str) -> None:
+    """Patch `path` in place so Recovery mounts the 9p share and runs launch.sh. Raises on any doubt."""
+    repl = bootstrap_line()
     assert len(repl) == len(SCRIPT_ORIGINAL)
     assert len(RECOVERY_REPLACEMENT) == len(RECOVERY_ORIGINAL)
     patches = (
@@ -224,15 +213,16 @@ def patch_image(path: str, share_url: str) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("usage: %s <recovery.dmg> <share-base-url>" % sys.argv[0], file=sys.stderr)
+    if len(sys.argv) != 2:
+        print("usage: %s <recovery.dmg>" % sys.argv[0], file=sys.stderr)
         return 2
     try:
-        patch_image(sys.argv[1], sys.argv[2])
+        patch_image(sys.argv[1])
     except Exception as exc:  # noqa: BLE001 - the message is the product
         print("patch failed: %s" % exc, file=sys.stderr)
         return 1
-    print("patched %s to fetch %s/m14-launch.sh" % (sys.argv[1], sys.argv[2].rstrip("/")))
+    print("patched %s to mount installstate (9p) and exec /Volumes/installstate/launch.sh"
+          % sys.argv[1])
     return 0
 
 

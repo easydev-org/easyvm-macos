@@ -216,3 +216,31 @@ patch 同一段 `rc.cdrom.sh` 头部：dockur 的镜像能工作，我们的 App
 - 我们之前放弃 9p 是因为"用户要求不用 9p"，但**实测证明 HTTP share 在这个 stage 不可行**，9p 是内核级、能绕开全部上述限制的唯一途径。
 
 这一步需要用户确认（推翻之前"不用 9p"的决定）。
+
+## 2026-12-05：改用 virtio-9p，端到端跑通到 STAGED（本地实测）
+
+放弃 HTTP share，改用 dockur 的 virtio-9p。QEMU 加：
+```
+-fsdev local,id=inst,path=<daemon>/installstate,security_model=none
+-device virtio-9p-pci,fsdev=inst,mount_tag=installstate
+```
+patch 的 bootstrap（301 字节，与 dockur 逐字相同）：
+```sh
+[ ! -e /tmp/m ]&&{ /sbin/mount_9p installstate;exec /Volumes/installstate/launch.sh;};:>/tmp/m
+```
+launch.sh 从 `/Volumes/installstate` 用 `cp` 读 payload、`>>` 写状态，全部无网络。
+
+**本地实测（手工 qemu + 9p + 真 launch.sh）：**
+- `mount_9p` 在 Early boot 成功（内核级，不依赖 curl/launchd/tty/网络）
+- launch.sh 执行 → INSTALLING → 磁盘 0→28G（startosinstall 真复制）→ SIGUSR1 → 写首启 payload → **STAGED**
+
+9p 一次性解决了此前所有阻塞（早期 job 只能跑 builtin、curl 不可用、nohup 无 tty、launchctl 未就绪、同步阻塞死锁）。
+
+### 已修
+- launch.sh 的 DiskArbitration 等待从 150×2s 提到 600×2s 且不再中途 fail（实测 DA >5min 才起；之前超时 fail 导致 launchd 重跑一次，打出多余的 FAILED 行）。
+- fail() 不再 exec 不存在的 `/usr/libexec/recoveryosd`，改为 exit 1。
+- patch_recovery.bootstrap_line() 无参数，固定 9p 引导；install.py 的 install_args 加 fsdev/9p；stage_files 写 `<work>/installstate`，wait_for_marker 读该目录的 m14.log。
+
+### 待 GitHub 上验证
+- daemon 容器里 qemu 的 `-fsdev path=` 必须指向 daemon 看到的目录（`EASYVM_DAEMON_WORK=/work` → `/work/installstate`）；workspace 已挂进 daemon。
+- 下一步：提交、在 runner 上跑 macos-14 leg，确认 9p 在 daemon 起的 qemu 里也通（本地是手工 qemu）。

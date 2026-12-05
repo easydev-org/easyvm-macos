@@ -47,7 +47,18 @@ set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
 export PATH
 
-SHARE="${SHARE:-http://172.30.0.1:8080/shared}"
+# = THE SHARE IS A virtio-9p MOUNT, NOT HTTP. THIS IS THE WHOLE FIX. ==================
+#
+# MEASURED through Recovery's own Terminal, exhaustively: `/etc/rc.cdrom.sh` runs as an EXTREMELY
+# EARLY launchd job in which only shell builtins are reliable - `touch`, `curl`, `nohup` and
+# `launchctl submit` are all absent or not ready, anything long blocks the network from ever coming
+# up, and anything backgrounded is reaped when the job exits. HTTP-share + spawn-here cannot work
+# there. dockur/macos uses virtio-9p instead, because `mount_9p` is a KERNEL mount that is available
+# this early and needs none of that. That is why the bootstrap mounts `installstate` and execs THIS
+# script off it - so by the time we run, the share is a mounted directory at /Volumes/installstate.
+#
+# Everything below reads from and writes to that directory with plain `cp`/`echo >>`, no network.
+SHARE="${SHARE:-/Volumes/installstate}"
 LOG=/tmp/easyvm-install.log
 # = /tmp, NOT /var/log: /var/log IS NOT GUARANTEED WRITABLE IN THIS RECOVERY ==========
 #
@@ -78,34 +89,27 @@ echo "=== easyvm install starting $(date) ==="
 say() { echo "[install] $*" >&2; echo "[install] $*" > /dev/console 2>/dev/null || :; }
 
 report() {
-    # POST a line to the share so the host can follow along without a screen. It is ALSO echoed to
-    # the local log, so a run whose share is unreachable still leaves a record of where it got to.
+    # Append a line to the share's status file, which the host reads. No network: it is a 9p
+    # directory, so `>>` is all it takes. Also echoed to the local log.
     echo "[report] $1" >&2
-    curl -fsS --max-time 5 -X POST --data-binary "$1" "$SHARE/m14.log" >/dev/null 2>&1 || :
+    echo "$1" >> "$SHARE/m14.log" 2>/dev/null || :
 }
 
 fail() {
     say "ERROR: $*"
     report "FAILED $*"
     echo failed > "$STATE"
-    # Fall through to the normal Recovery UI rather than leaving a black screen.
-    exec /usr/libexec/recoveryosd
+    # No fallback exec: /usr/libexec/recoveryosd does not exist in this Recovery (measured), and the
+    # bootstrap `exec`ed US, so this process IS the recoveryosd job. Just exit with a failure code;
+    # the host sees the FAILED line on the 9p share.
+    exit 1
 }
 
-# = 1 - WAIT FOR THE SHARE, THEN FOR startosinstall =====================================
+# = 1 - WAIT FOR startosinstall =========================================================
 #
-# BOTH can take a while: the share is a network service, and the installer app is mounted from the
-# Recovery image's own BaseSystem. Bounded retries, because an install that hangs forever looks
-# exactly like one that is working.
-
-say "waiting for the share at $SHARE"
-n=0
-until curl -fsS --max-time 4 -o /dev/null "$SHARE/m14.log"; do
-    n=$((n + 1))
-    [ "$n" -ge 90 ] && fail "share did not answer in 6 minutes"
-    sleep 4
-done
-say "share is up"
+# THE SHARE IS ALREADY MOUNTED (the bootstrap mounted it and exec'd this script off it), so there is
+# no share to wait for - only the installer app, which is mounted from the Recovery BaseSystem and
+# can take a few seconds.
 
 find_startosinstall() {
     for f in /Volumes/*/Install\ macOS*.app/Contents/Resources/startosinstall \
@@ -202,8 +206,12 @@ while :; do
     probe=$(diskutil list physical 2>&1)
     case "$probe" in
         *"DiskManagement framework"*|*"DiskArbitration"*|"")
+            # KEEP WAITING, DO NOT FAIL: this is not an error, it is "the disk layer is not up yet".
+            # MEASURED on the 9p boot: DiskArbitration took more than five minutes to appear; a
+            # `fail` here just aborted and let launchd re-run the job, which then succeeded - so the
+            # wait is raised and it never fails mid-boot.
             n=$((n + 1))
-            [ "$n" -ge 150 ] && { say "$probe"; fail "DiskArbitration never became available"; }
+            [ "$n" -ge 600 ] && { say "$probe"; fail "DiskArbitration never became available"; }
             sleep 2
             continue ;;
     esac
@@ -253,7 +261,7 @@ prepare_first_boot() {
     users="$TARGET_VOL/private/var/db/dslocal/nodes/Default/users"
     groups="$TARGET_VOL/private/var/db/dslocal/nodes/Default/groups"
     mkdir -p "$users" "$groups" || { report "STAGE-FAIL mkdir dslocal"; return 1; }
-    curl -fsS --max-time 10 "$SHARE/m14-user.plist" -o "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL fetch user.plist"; return 1; }
+    cp "$SHARE/m14-user.plist" "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL fetch user.plist"; return 1; }
     chown 0:0 "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL chown user.plist"; return 1; }
     chmod 600 "$users/$ADMIN_USER.plist" || { report "STAGE-FAIL chmod user.plist"; return 1; }
 
@@ -274,7 +282,7 @@ prepare_first_boot() {
     # failed, so the payload stopped before the first-boot daemon and the install reported
     # `FAILED staging`. The directory has to be made, exactly as `users`/`groups` above are.
     mkdir -p "$TARGET_VOL/private/etc" || { report "STAGE-FAIL mkdir etc"; return 1; }
-    curl -fsS --max-time 10 "$SHARE/m14-kcpassword" -o "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL fetch kcpassword"; return 1; }
+    cp "$SHARE/m14-kcpassword" "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL fetch kcpassword"; return 1; }
     chown 0:0 "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL chown kcpassword"; return 1; }
     chmod 600 "$TARGET_VOL/private/etc/kcpassword" || { report "STAGE-FAIL chmod kcpassword"; return 1; }
 
@@ -306,8 +314,8 @@ prepare_first_boot() {
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     support="$TARGET_VOL/Library/Application Support/easyvm"
     mkdir -p "$daemons" "$support" || { report "STAGE-FAIL mkdir daemons"; return 1; }
-    curl -fsS --max-time 10 "$SHARE/m14-firstboot.sh" -o "$support/firstboot.sh" || { report "STAGE-FAIL fetch firstboot.sh"; return 1; }
-    curl -fsS --max-time 10 "$SHARE/org.easyvm.firstboot.plist" -o "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL fetch firstboot.plist"; return 1; }
+    cp "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "STAGE-FAIL fetch firstboot.sh"; return 1; }
+    cp "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL fetch firstboot.plist"; return 1; }
     chown 0:0 "$support/firstboot.sh" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chown firstboot"; return 1; }
     chmod 755 "$support/firstboot.sh" || { report "STAGE-FAIL chmod firstboot.sh"; return 1; }
     chmod 644 "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chmod firstboot.plist"; return 1; }

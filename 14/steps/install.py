@@ -74,7 +74,8 @@ DISK_GB = 128                # BY INSTRUCTION, the same as every other leg
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 
 
-def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) -> list[str]:
+def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
+                 ninep_dir: str = "") -> list[str]:
     """THE RECOVERY BOOT - BYTE-FOR-BYTE THE 15 LEG'S, BECAUSE 15 BOOTS ON THIS RUNNER AND THIS
     LEG DID NOT.
 
@@ -157,33 +158,26 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str) 
         "-audiodev", "none,id=snd0",
         "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
+        # = THE 9p SHARE, THE ONE CHANNEL THAT WORKS IN THE EARLY BOOT JOB ==================
+        #
+        # `-fsdev local,...path=<dir>` exports a host directory as a virtio-9p mount the guest can
+        # `mount_9p` (a KERNEL mount) at the very start of Recovery, before networking or launchd are
+        # usable. The bootstrap in the patched rc.cdrom.sh mounts this as `installstate` and execs
+        # launch.sh off it. `path=` is the DAEMON's name for the directory (qemu runs in the daemon
+        # container), which the caller passes in `ninep_dir`.
+        "-fsdev", "local,id=inst,path=%s,security_model=none" % ninep_dir,
+        "-device", "virtio-9p-pci,fsdev=inst,mount_tag=installstate",
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
     ]
 
 
-async def read_share_file(vm: AsyncEasyVM, name: str) -> str:
-    """GET `name` from the daemon's share, as text (empty on a miss)."""
-    import urllib.parse
-    session = await vm._session_or_open()
-    url = "%s/shared/%s" % (vm.base, urllib.parse.quote(name))
-    try:
-        async with session.get(url) as r:
-            if r.status != 200:
-                return ""
-            return (await r.read()).decode("utf-8", "replace")
-    except OSError:
-        return ""
+async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
+    """Write the account and the payloads into a LOCAL directory that qemu exports as 9p.
 
-
-async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> None:
-    """PUT everything Recovery and the first boot will fetch onto the daemon's share.
-
-    = THE ACCOUNT IS BUILT HERE, ON THE HOST ==========================================
-
-    Recovery has no Python, so the PBKDF2 password hash cannot be made there. `make-account.py`
-    builds the dslocal user record and the auto-login key here and they travel as two more share
-    files - the same way the Windows leg ships its agent binary.
+    Recovery reads these with `cp` from the 9p mount `/Volumes/installstate`, not over HTTP: the
+    early rc.cdrom.sh job cannot run curl (measured). The directory is `<work>/installstate`, and the
+    daemon exports that same directory (it sees `work` at its own DAEMON_WORK) via -fsdev path=.
     """
     import subprocess
     import sys
@@ -199,16 +193,18 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if r.returncode != 0:
         raise SystemExit("make-account failed: %s" % (r.stderr or r.stdout))
 
+    share = work / "installstate"
+    share.mkdir(exist_ok=True)
+
     payloads = {
-        "m14-launch.sh": (STEPS / "recovery" / "launch.sh").read_bytes(),
+        "launch.sh": (STEPS / "recovery" / "launch.sh").read_bytes(),
         "m14-firstboot.sh": (STEPS / "recovery" / "firstboot.sh").read_bytes(),
         "org.easyvm.firstboot.plist": (STEPS / "recovery" / "org.easyvm.firstboot.plist").read_bytes(),
         "m14-user.plist": (acct / "m14-user.plist").read_bytes(),
         "m14-kcpassword": (acct / "m14-kcpassword").read_bytes(),
     }
 
-    # THE AGENT ITSELF. Pulled from ghcr by the prepare stage (see prepare.py) and read from `work`
-    # here, so this stage does no network I/O of its own beyond the daemon.
+    # THE AGENT ITSELF (pulled from ghcr by prepare.py), read from `work`.
     agent = work / "easyvm-agent-macos-amd64"
     if agent.exists():
         payloads["easyvm-agent-macos-amd64"] = agent.read_bytes()
@@ -217,38 +213,36 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                  "prepare.py must fetch easyvm-agent-macos-amd64")
 
     for name, body in payloads.items():
-        await vm.put_share(name, body)
-    log_step("staged %d share files" % len(payloads))
+        (share / name).write_bytes(body)
+    # an empty status file the guest appends to; read back locally by wait_for_marker.
+    (share / "m14.log").write_text("")
+    log_step("staged %d files for 9p" % len(payloads))
+    return share
 
 
-async def wait_for_marker(vm: AsyncEasyVM, step, marker: str, *, poll: float = 15.0,
-                          silent_limit: float = 20 * 60) -> str:
-    """Poll the share log until a line starts with `marker`, or the budget runs out.
+def read_log(share: pathlib.Path) -> str:
+    try:
+        return (share / "m14.log").read_text()
+    except OSError:
+        return ""
 
-    = A SHARE THAT NEVER SEES A BYTE IS A BROKEN CHANNEL, AND IT MUST SAY SO FAST ==========
-    #
-    # MEASURED on run 47321654496: the guest booted, qemu stayed up 48 minutes, and the share log
-    # said `0 bytes so far` the entire time - the bootstrap's curl never reached the daemon. Waiting
-    # the full 240-minute budget for a channel that has shown NO traffic is a run that burns four
-    # hours to say "nothing arrived", and it also makes the job hard to cancel (the qemu keeps the
-    # step alive). So an EMPTY log for `silent_limit` is treated as a failed channel with a message
-    # that names it, while a log that HAS bytes is allowed the whole budget (the copy is slow but
-    # demonstrably working).
-    """
+
+async def wait_for_marker(share: pathlib.Path, step, marker: str, *, poll: float = 15.0,
+                          silent_limit: float = 30 * 60) -> str:
+    """Poll the 9p share's log file (written by the guest) until a line starts with `marker`."""
     start = asyncio.get_event_loop().time()
     seen = ""
     while True:
-        seen = await read_share_file(vm, "m14.log")
+        seen = read_log(share)
         if any(line.strip().startswith(marker) for line in seen.splitlines()):
             return seen
         elapsed = asyncio.get_event_loop().time() - start
-        step.note("waiting for %r in the share log (%d bytes so far)" % (marker, len(seen)))
+        step.note("waiting for %r in the 9p log (%d bytes so far)" % (marker, len(seen)))
         if not seen and elapsed > silent_limit:
             raise SystemExit(
-                "the share log is EMPTY after %d minutes - the guest never reached the share at all "
-                "(the bootstrap's curl did not get through). This is a network/reachability fault, "
-                "not a slow install: check the -netdev in install_args and the share URL against the "
-                "one the local probe used." % int(elapsed // 60))
+                "the 9p log is EMPTY after %d minutes - launch.sh never ran, or could not write to "
+                "the 9p mount. Check that the guest mounted installstate and that the bootstrap "
+                "execs /Volumes/installstate/launch.sh." % int(elapsed // 60))
         await asyncio.sleep(poll)
 
 
@@ -280,36 +274,40 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     out = work / os.environ.get("out", "macos14.raw")
 
+    # = THE 9p DIRECTORY: STAGE FIRST, THEN PATCH, THEN BOOT ============================
+    #
+    # The daemon exports `<work>/installstate` as the 9p mount `installstate`. The DAEMON sees `work`
+    # at its own name for it (stage-python sets EASYVM_DAEMON_WORK=/work), so the -fsdev path= must be
+    # that daemon-side path, not this container's.
+    share = await stage_files(vm, work)
+    daemon_work = os.environ.get("EASYVM_DAEMON_WORK") or str(work)
+    ninep_dir = daemon_work.rstrip("/") + "/installstate"
+
     # = PATCH THE RECOVERY IMAGE, IN A COPY, BEFORE BOOTING IT =========================
     #
     # The patch is length-preserving inside a compressed run, so it can be checked by decoding the
-    # run again - `patch_image` does that and raises if it cannot read its own work back. The
-    # ORIGINAL image is left untouched: a failed install can be retried from the same `.dmg`.
-    patched = work / "recovery-patched.dmg"
-    share_base = os.environ.get("EASYVM_SHARE_BASE") or "http://172.30.0.1:8080/shared"
-    log_step("patch the recovery image", "fetch from %s" % share_base)
-    await asyncio.to_thread(patch_image, str(recovery), share_base.rstrip("/"))
-
-    await stage_files(vm, work)
+    # run again - `patch_image` does that and raises if it cannot read its own work back. It rewrites
+    # rc.cdrom.sh to mount the 9p share and exec launch.sh off it (dockur's own bootstrap).
+    log_step("patch the recovery image", "mount installstate (9p) -> %s" % ninep_dir)
+    await asyncio.to_thread(patch_image, str(recovery))
 
     log_step("boot the patched recovery", "%s -> %s" % (recovery.name, disk.name))
     async with budget(BOOT_BUDGET, "boot the Recovery image") as step:
         await vm.launch(disk=str(disk),
                         args=install_args(str(disk), str(recovery), str(boot),
-                                          str(rom), str(variables)),
+                                          str(rom), str(variables), ninep_dir),
                         overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
     await walk.record(vm, work)
 
     try:
-        # = THE WHOLE INSTALL IS ONE WAIT: the script Recovery runs reports to the share. ==========
+        # = THE WHOLE INSTALL IS ONE WAIT: launch.sh appends to the 9p log file. ============
         #
-        # `launch.sh` posts INSTALLING when it starts, STAGED when the first-boot payload is written
-        # (which is the moment the install is really done), and PREPARED when startosinstall exits.
-        # A failure posts FAILED with the reason. Waiting on those lines is the whole of this stage.
+        # `launch.sh` writes INSTALLING when it starts, STAGED when the first-boot payload is written
+        # (the moment the install is really done), and PREPARED when startosinstall exits.
         log_step("wait for the install to be prepared")
         async with budget(INSTALL_BUDGET, "the install to reach PREPARED") as step:
-            await wait_for_marker(vm, step, "PREPARED")
+            await wait_for_marker(share, step, "PREPARED")
 
         log_step("wait for the target disk to carry the copy")
         async with budget(INSTALL_BUDGET, "the target disk to fill") as step:

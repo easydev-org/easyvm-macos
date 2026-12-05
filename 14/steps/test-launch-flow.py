@@ -107,8 +107,14 @@ def main() -> int:
         text = text.replace('TARGET_VOL="/Volumes/$TARGET_NAME"',
                             'TARGET_VOL="%s"' % target)
         text = text.replace('LOG=/tmp/easyvm-install.log', 'LOG=%s' % (t / "install.log"))
-        text = text.replace('SHARE="${SHARE:-http://172.30.0.1:8080/shared}"',
+        text = text.replace('SHARE="${SHARE:-/Volumes/installstate}"',
                             'SHARE="%s"' % (t / "share"))
+        # launch.sh now reads its payloads from the 9p share with `cp`; stage them there.
+        share = t / "share"
+        share.mkdir(parents=True, exist_ok=True)
+        for name in ("m14-user.plist", "m14-kcpassword", "m14-firstboot.sh",
+                     "org.easyvm.firstboot.plist"):
+            (share / name).write_text("stub %s\n" % name)
         # launch.sh sets its own PATH; point it at the stubs so they are what it runs.
         text = text.replace('PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin',
                             'PATH=%s:/usr/bin:/bin:/usr/sbin:/sbin' % bindir)
