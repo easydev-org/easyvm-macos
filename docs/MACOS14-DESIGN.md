@@ -187,3 +187,32 @@ patch 同一段 `rc.cdrom.sh` 头部：dockur 的镜像能工作，我们的 App
 - 方案 C：像 dockur 一样，用 9p 在 rc.cdrom.sh 的**正常执行流里**（不 exec、不阻塞）触发安装。
 
 下一步应验证方案 A 或 B，并且必须保证 rc.cdrom.sh 本身能正常结束。
+
+## 2026-12-04/05 最终定位：rc.cdrom.sh 早期 job 里做不了实质工作
+
+用 Recovery Terminal 逐一实测 patch 到 rc.cdrom.sh 那段头部的「替换内容」：
+
+| 替换内容 | 结果 |
+|---|---|
+| `echo RAN>/tmp/bootran`（shell builtin，瞬间返回） | ✅ 文件写入，**菜单正常出现** |
+| `touch /tmp/r1; launchctl submit ...` | ❌ 连 `/tmp/r1` 都没建（早期 PATH 无 touch / 或 launchd 未就绪） |
+| `nohup sh -c '...curl...' &` | ❌ `nohup: can't detach from console: Inappropriate ioctl` |
+| `launchctl submit -l easyvm ...` | ❌ `launchctl list easyvm` → not found（submit 未注册） |
+| 同步 `curl` 重试循环 | ❌ 阻塞早期 job → 网络永不起来 → 卡 logo、0 GET |
+| `exec sh launch.sh` / `exec sleep` | ❌ 早期 job 永不返回 → UI 依赖它 → 卡 logo |
+
+**结论**：`/etc/rc.cdrom.sh` 是**极早期、极受限**的 launchd job：
+- 只有 shell builtin 可靠（echo/重定向）；`touch`/`curl`/`nohup`/`launchctl submit` 都不可用或未就绪
+- 任何**阻塞**（同步 curl、exec sleep）都会让网络 daemon 起不来（同 job 卡住），或让 UI 依赖它 → 卡 logo
+- 任何**后台**进程随 job 结束被回收，且 nohup 无 tty
+
+因此**用 HTTP share + 在这个 stage 起进程的路线走不通**。dockur 用 **virtio-9p**：`mount_9p` 是**内核级挂载**，不依赖用户态任何一个上述受限项；挂载后 launch.sh 从 9p 读文件、同步跑 startosinstall（阻塞是 OK 的，因为 dockur 的 9p 挂载发生在它自己的 launchd job 里，且它接受这段时间无 UI）。
+
+### 下一步（唯一可靠方向）
+
+改用 **virtio-9p**（与 dockur 完全一致），而不是 HTTP share：
+- QEMU 加 `-fsdev local,...,path=<share>` + `-device virtio-9p-pci,mount_tag=installstate`
+- patch 改成 `mount_9p installstate && exec launch.sh`（与 dockur 的 `SCRIPT_BOOTSTRAP` 逐字一致）
+- 我们之前放弃 9p 是因为"用户要求不用 9p"，但**实测证明 HTTP share 在这个 stage 不可行**，9p 是内核级、能绕开全部上述限制的唯一途径。
+
+这一步需要用户确认（推翻之前"不用 9p"的决定）。
