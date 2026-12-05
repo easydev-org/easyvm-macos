@@ -414,11 +414,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     try:
         # = THE WHOLE INSTALL IS ONE WAIT: launch.sh appends to the 9p log file. ============
         #
-        # `launch.sh` writes INSTALLING when it starts, STAGED when the first-boot payload is written
-        # (the moment the install is really done), and PREPARED when startosinstall exits.
-        log_step("wait for the install to be prepared")
-        async with budget(INSTALL_BUDGET, "the install to reach PREPARED") as step:
-            await wait_for_marker(share, step, "PREPARED")
+        # `launch.sh` writes INSTALLING when startosinstall starts, STAGED when the first-boot
+        # payload is written into the target (the moment the install is really done), and PREPARED
+        # after startosinstall exits.
+        #
+        # WAIT FOR STAGED, NOT PREPARED. MEASURED on the runner: startosinstall's last act is to
+        # REBOOT the machine, so launch.sh's `report "PREPARED"` (which runs only AFTER startosinstall
+        # returns) never reaches the share on a real install - the guest has already rebooted. The
+        # log seen on a real run is `LAUNCH-START / INSTALLING / STAGED` and then nothing, while the
+        # disk has its 30 GiB. Waiting on PREPARED therefore waited forever on a finished install
+        # (MEASURED: run 47520765969 sat at 'waiting for PREPARED' with the disk already full).
+        # STAGED is the true "the system is copied and the first-boot payload is in place" marker.
+        log_step("wait for the install to be staged")
+        async with budget(INSTALL_BUDGET, "the install to reach STAGED") as step:
+            await wait_for_marker(share, step, "STAGED")
 
         log_step("wait for the target disk to carry the copy")
         async with budget(INSTALL_BUDGET, "the target disk to fill") as step:
