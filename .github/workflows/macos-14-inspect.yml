@@ -40,30 +40,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: pull the published disk from ghcr (resumed; crane has no resume)
+      - name: stream the disk straight to disk.raw (crane blob | zstd, no 28GB temp on disk)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          # crane pull has NO resume and the 28 GB layer resets mid-stream (MEASURED: stream
-          # PROTOCOL_ERROR at ~7 min). .github/macpull.sh fetches the single layer with HTTP Range,
-          # appending across resets, macOS `stat -f%z` instead of GNU `stat -c`.
-          bash .github/macpull.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" "$RUNNER_TEMP/disk.tgz" 40
-          ls -l "$RUNNER_TEMP/disk.tgz"
-          file "$RUNNER_TEMP/disk.tgz"
-          echo "free space:"; df -h "$RUNNER_TEMP" | tail -1
           cd "$RUNNER_TEMP"
-          # MEASURED: `file` says Zstandard; `zstd -dc | tar -xf` says "Unrecognized archive format".
-          # So the layer is the RAW disk.raw, zstd-COMPRESSED DIRECTLY (not a tar of it) - stage-python
-          # oci-push compresses the file itself. Decompress straight to disk.raw.
-          if file -b disk.tgz | grep -qi zstandard; then
-            zstd -dc disk.tgz > disk.raw
-          else
-            cp -f disk.tgz disk.raw
-          fi
-          rm -f disk.tgz
-          ls -l disk.raw; echo "allocated:"; du -h disk.raw
-          df -h "$RUNNER_TEMP" | tail -1
+          # crane streams the blob to stdout with no temp file; zstd decompresses to disk.raw. The
+          # disk is 128 GB APPARENT but only ~29 GB has data - zstd -dc writes it DENSE, so we need
+          # ~128 GB free (the runner has ~136). Storing the 28 GB .tgz first would need 156 GB and
+          # MEASURED failed with 'No space left on device'. Streaming avoids the temp entirely.
+          curl -fsSL --retry 3 -o crane.tgz \
+            "https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Darwin_x86_64.tar.gz"
+          tar -xzf crane.tgz crane
+          chmod +x crane
+          # crane blob needs the LAYER digest (the first "digest" in the manifest is the config).
+          LDIGEST=$(./crane manifest "ghcr.io/easydev-org/easyvm-macos:${{ inputs.from_tag }}" \
+            | tr ',' '\n' | awk '/"layers"[[:space:]]*:[[:space:]]*\[/{inl=1}
+              inl && /"digest"[[:space:]]*:[[:space:]]*"sha256:/{match($0,/"sha256:[0-9a-f]+"/); print substr($0,RSTART+1,RLENGTH-2); exit}')
+          echo "layer=$LDIGEST"
+          echo "free before:"; df -h "$RUNNER_TEMP" | tail -1
+          # stream: crane blob -> zstd -dc -> disk.raw (sparse not preserved; dense 128GB fits ~136GB)
+          ./crane blob "ghcr.io/easydev-org/easyvm-macos@${LDIGEST}" | zstd -dc > disk.raw || {
+            echo "stream failed"; df -h "$RUNNER_TEMP"; exit 1; }
+          rm -f crane.tgz
+          ls -l disk.raw; du -h disk.raw; df -h "$RUNNER_TEMP" | tail -1
 
       - name: attach the raw disk and list its volumes
         id: attach
