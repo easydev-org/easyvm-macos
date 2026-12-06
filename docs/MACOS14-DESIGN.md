@@ -743,3 +743,30 @@ installer:PHASE:The software was successfully installed.
 在 **macOS runner** 上直接拉已装盘（用 Linux runner 先 pull+上传更稳，或缩小盘），`hdiutil attach`
 后 `diskutil apfs list` 看卷组结构、`ls` 各卷确认 payload 落在 System 还是 Data 卷。已把
 `macos-14-inspect.yml` 写好（crane/macpull + zstd 解压），只差绕过 28GB 拉取超时。
+
+## 2026-12-06 根因锁定（guest 端 APFS 诊断，无需拉 28GB）
+
+在 launch.sh 的 USR1 时刻加 `diskutil apfs list` 诊断写到 9p。实测 **STAGED** 时 `apfs-diag.txt`：
+
+- APFS 容器 `disk21` 只有 **一个**数据卷 `disk21s1` **"Macintosh HD"（No specific role）**，已用
+  **29.3 GB（=系统已复制进去）**，Sealed=No；另有 Preboot/Recovery/VM 卷。**没有 "Macintosh HD -
+  Data" 卷**。⇒ 这台 Sonoma 的 `startosinstall` 是**装进 Macintosh HD 本身**，`$TARGET_VOL` 就是
+  最终启动卷，写入方向没错。
+- 但 `packages.log`（skipsetup.pkg 的 postinstall）明确：
+  ```
+  [setup] Setup Assistant completion marker created
+  [setup] first-login skip marker created
+  [setup] SystemVersion.plist unavailable; skipping Setup Assistant preferences
+  ```
+  ⇒ **USR1 时刻 SystemVersion.plist 还没生成，skipsetup.pkg 跳过了写 `com.apple.SetupAssistant`
+  偏好**，只写了 `.AppleSetupDone`/`.skipbuddy`；Sonoma 上单靠它不够，设置助手仍启动。
+
+### 修法（已实现，待真机验证）
+**skipsetup.pkg 改到第一启再装**（那时 SystemVersion.plist 已存在）：firstboot.sh 依次装
+skipsetup.pkg → admin.pkg → agent；launch.sh 把 skipsetup.pkg 也 stage 进目标卷。LaunchDaemon 在
+设置助手会话之前运行，所以能及时写偏好 + 建号 + 起 agent。
+
+### 仍在的另一半：首启 LaunchDaemon 是否运行
+之前多次 beacon 404 = 守护进程没跑（或没落到最终卷）。这次诊断证明 USR1 写入的是 Macintosh HD
+(最终卷)，但首启守护进程仍需实测 beacon 才能确认。下一轮：装完启动，看 `firstboot-beacon` 是否
+出现、设置助手是否消失、agent 是否 `/healthz`。
