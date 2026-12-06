@@ -63,10 +63,10 @@ jobs:
           # RESUME-download the 28GB zstd blob (macpull survives the 7-min stream resets) to
           # disk.zst, then decompress into a SPARSE disk.raw (only the ~29GB of real blocks are
           # written; the 128GB of zeros become holes). This fits the runner's ~136GB with room.
-          bash .github/macpull.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" disk.zst 60 || {
+          bash "$GITHUB_WORKSPACE/.github/macpull.sh" ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" disk.zst 60 || {
             echo "pull failed"; exit 1; }
           ls -l disk.zst; df -h "$RUNNER_TEMP" | tail -1
-          python3 .github/zstd_sparse.py disk.zst disk.raw
+          python3 "$GITHUB_WORKSPACE/.github/zstd_sparse.py" disk.zst disk.raw
           rm -f disk.zst
           ls -l disk.raw; du -h disk.raw; df -h "$RUNNER_TEMP" | tail -1
 
