@@ -70,7 +70,11 @@ from patch_recovery import patch_image  # noqa: E402
 # = THE BUDGETS ========================================================================
 BOOT_BUDGET = 25 * 60        # power-on to Recovery's network being up
 INSTALL_BUDGET = 240 * 60    # the copy, with a wide margin: a ceiling, not an estimate
-DISK_GB = 128                # BY INSTRUCTION, the same as every other leg
+# 128 GiB BY INSTRUCTION for the shipped disk. `EASYVM_DISK_GB` overrides it ONLY for diagnostics: a
+# 128 GiB image is too big to pull onto a macOS runner to inspect APFS (28 GiB layer over a flaky
+# stream times out), so a DIAGNOSTIC install can build a smaller disk that fits (64 GiB -> ~35 GiB of
+# data -> dense decompress fits). The product leg leaves it unset.
+DISK_GB = int(os.environ.get("disk_gb") or os.environ.get("EASYVM_DISK_GB") or "128")
 
 SETTLE_SCALE = float(os.environ.get("EASYVM_SETTLE_SCALE", "1") or 1)
 

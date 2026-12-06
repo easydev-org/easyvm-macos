@@ -1,0 +1,88 @@
+name: macos-14-diag-small
+
+# A SMALL-DISK (64 GiB) UNATTENDED INSTALL, SO THE FINALIZED DISK IS SMALL ENOUGH TO PULL ONTO A
+# macOS RUNNER AND INSPECT ITS APFS LAYOUT.
+#
+# The shipped leg uses 128 GiB; that image's 28 GiB zstd layer times out pulling onto a macOS runner
+# over its flaky egress. A 64 GiB disk installs macOS (~35 GiB of data) and publishes a smaller layer
+# that `macos-14-inspect` can mount to answer the ONE open question: after startosinstall seals the
+# install, does a separate "Macintosh HD - Data" volume appear (which would hide the .AppleSetupDone
+# we write on the System volume)? It publishes to its own tag `macos14diag`, never touching macos14.
+
+on:
+  workflow_dispatch:
+    inputs:
+      disks_repository:
+        default: "easydev-org/easyvm-macos"
+      disk_gb:
+        description: "the diagnostic disk size in GiB"
+        default: "64"
+      boot_pristine:
+        type: boolean
+        default: false
+
+concurrency:
+  group: macos-14-diag-small
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/easydev-org/easyvm-client:v0.0.5-raw
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: easydev-org/easyactions/log-stream@main
+        with:
+          token: ${{ github.token }}
+          name: macos-14-diag-prepare
+          interval: "10"
+          max_bytes: "60000"
+          command: |
+            set -eu
+            export GITHUB_TOKEN="${{ github.token }}"
+            export EASYVM_PUBLISH_REPOSITORY="${{ inputs.disks_repository }}"
+            cd "$GITHUB_WORKSPACE"
+            PYTHONUNBUFFERED=1 python3 14/steps/prepare.py --work "$GITHUB_WORKSPACE"
+
+  install:
+    needs: prepare
+    if: always() && needs.prepare.result == 'success'
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    with:
+      daemon_image_tag: "v0.0.5-rc5"
+      client_image_tag: "v0.0.5-raw"
+      group: macos-14-diag-small
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: ${{ inputs.disk_gb }}
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "macos-14-diag",
+            "script": "14/steps/install.py",
+            "assets": {
+              "recovery.dmg": "macos-recovery-sonoma",
+              "boot.img": "macos-firmware-15-boot",
+              "macos.rom": "macos-firmware-15-rom",
+              "macos.vars": "macos-firmware-15-vars",
+              "easyvm-agent-macos-amd64": "macos-asset-easyvm-agent"
+            },
+            "pull": "",
+            "out": "macos14diag.raw",
+            "publish": "macos14diag",
+            "seed": "",
+            "control": false,
+            "timeout": 90
+          }
+        ]
