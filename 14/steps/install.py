@@ -250,19 +250,47 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
         dst = share / pkg
         await asyncio.to_thread(shutil.copyfile, src, dst)
 
-    # = BUILD A BUNDLE PACKAGE THAT CARRIES THE FIRSTBOOT DAEMON + AGENT, FOR --installpackage ====
+    # = BUILD A FLAT XAR PACKAGE CARRYING THE FIRSTBOOT DAEMON + AGENT, FOR --installpackage ======
     #
-    # MEASURED: the firstboot LaunchDaemon written into the target at the startosinstall SIGUSR1
-    # window does NOT survive - the disk boots to Setup Assistant with no agent (no beacon, no
-    # admin). `startosinstall --installpackage` installs a package as part of the transaction, into
-    # the FINAL volume, so the daemon and agent land where the booted system's launchd reads them.
-    # The package is a BUNDLE directory (Distribution + component.pkg/{PackageInfo,Payload,Scripts})
-    # built here with cpio+gzip - macOS `installer` accepts it and we need no `xar`.
-    # NOTE: a bundle-dir pkg passed via --installpackage was REJECTED by this startosinstall (it
-    # aborted with exit 13), and dockur's flat skipsetup.pkg via --installpackage did not skip the
-    # Setup Assistant either. So --installpackage is not the lever here. The firstboot daemon is
-    # staged into the target (below) and ALSO built as a package on the share for a future attempt,
-    # but not passed to startosinstall.
+    # MEASURED: files written into the target at the startosinstall SIGUSR1 window do NOT survive
+    # (the disk boots to Setup Assistant with no agent - no beacon, no admin), because the APFS Data
+    # volume only exists AFTER startosinstall commits. `startosinstall --installpackage` installs a
+    # package as part of the transaction, INTO the final volume, so its payload + postinstall land
+    # where the booted system reads them. A BUNDLE-DIRECTORY pkg was REJECTED (exit 13) - the format
+    # it accepts is the FLAT XAR that dockur ships. So mkxar.build_firstboot_pkg builds a flat xar
+    # (Distribution + nested component.pkg/{PackageInfo,Payload,Scripts}, `--compression none`
+    # style, checksum-correct) carrying the firstboot LaunchDaemon, firstboot.sh, the agent, and
+    # admin.pkg; launch.sh passes it via --installpackage.
+    import mkxar  # alongside this file
+    postinstall = (
+        b"#!/bin/sh\n"
+        b"set -u\n"
+        b'T="${3:-/}"; [ "$T" = "/" ] && P="" || P="${T%/}"\n'
+        b'B="$P/Library/Application Support/easyvm"; D="$P/Library/LaunchDaemons"\n'
+        b'chmod 0755 "$B/firstboot.sh" "$B/easyvm-agent-macos-amd64" 2>/dev/null || :\n'
+        b'chmod 0644 "$D/org.easyvm.firstboot.plist" "$B/admin.pkg" 2>/dev/null || :\n'
+        b'chown -R 0:0 "$B" "$D/org.easyvm.firstboot.plist" 2>/dev/null || :\n'
+        b'# ALSO write .AppleSetupDone into the DATA volume if it is present at install-end,\n'
+        b'# so Setup Assistant is skipped even if the firstboot daemon runs late.\n'
+        b'for DV in "$P" "${P%/} - Data" "/Volumes/Macintosh HD - Data"; do\n'
+        b'  if [ -d "$DV/private/var" ] || [ -d "$DV/private/var/db" ]; then\n'
+        b'    mkdir -p "$DV/private/var/db" 2>/dev/null || :\n'
+        b'    : > "$DV/private/var/db/.AppleSetupDone" 2>/dev/null || :\n'
+        b'    chmod 0644 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null || :\n'
+        b'    chown 0:0 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null || :\n'
+        b'    break\n'
+        b'  fi\n'
+        b'done\n'
+        b'exit 0\n')
+    fb_bytes = await asyncio.to_thread(
+        mkxar.build_firstboot_pkg,
+        (STEPS / "recovery" / "firstboot.sh").read_bytes(),
+        (STEPS / "recovery" / "org.easyvm.firstboot.plist").read_bytes(),
+        (work / "easyvm-agent-macos-amd64").read_bytes(),
+        (STEPS / "recovery" / "pkg" / "admin.pkg").read_bytes(),
+        postinstall)
+    (share / "easyvm-firstboot.pkg").write_bytes(fb_bytes)
+    log_step("built firstboot flat-xar pkg", "%d bytes" % len(fb_bytes))
 
     # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
     #
