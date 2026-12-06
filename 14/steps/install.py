@@ -249,7 +249,24 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
         src = STEPS / "recovery" / "pkg" / pkg
         dst = share / pkg
         await asyncio.to_thread(shutil.copyfile, src, dst)
-    log_step("staged installer packages", "skipsetup.pkg, admin.pkg (vendored from dockur/macos, MIT)")
+
+    # = BUILD A BUNDLE PACKAGE THAT CARRIES THE FIRSTBOOT DAEMON + AGENT, FOR --installpackage ====
+    #
+    # MEASURED: the firstboot LaunchDaemon written into the target at the startosinstall SIGUSR1
+    # window does NOT survive - the disk boots to Setup Assistant with no agent (no beacon, no
+    # admin). `startosinstall --installpackage` installs a package as part of the transaction, into
+    # the FINAL volume, so the daemon and agent land where the booted system's launchd reads them.
+    # The package is a BUNDLE directory (Distribution + component.pkg/{PackageInfo,Payload,Scripts})
+    # built here with cpio+gzip - macOS `installer` accepts it and we need no `xar`.
+    import mkfirstbootpkg  # alongside this file
+    fb_pkg = share / "easyvm-firstboot.pkg"
+    await asyncio.to_thread(
+        mkfirstbootpkg.build, fb_pkg,
+        STEPS / "recovery" / "firstboot.sh",
+        STEPS / "recovery" / "org.easyvm.firstboot.plist",
+        work / "easyvm-agent-macos-amd64",
+        STEPS / "recovery" / "pkg" / "admin.pkg")
+    log_step("built firstboot pkg", "easyvm-firstboot.pkg (daemon + agent + admin.pkg)")
 
     # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
     #

@@ -360,6 +360,8 @@ trap 'say "startosinstall signalled: preparing done"; if prepare_first_boot; the
 say "starting startosinstall on $TARGET_VOL"
 report "INSTALLING"
 "$S" --volume "$TARGET_VOL" --agreetolicense \
+     --installpackage "$SHARE/skipsetup.pkg" \
+     --installpackage "$SHARE/easyvm-firstboot.pkg" \
      --rebootdelay 300 --pidtosignal $$ &
 INSTALL_PID=$!
 
