@@ -66,28 +66,7 @@ jobs:
           bash .github/macpull.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" disk.zst 60 || {
             echo "pull failed"; exit 1; }
           ls -l disk.zst; df -h "$RUNNER_TEMP" | tail -1
-          python3 - <<'PY2'
-          import subprocess, os
-          src = "disk.zst"; dst = "disk.raw"
-          ZERO = b"\x00" * (1 << 20)  # 1 MiB zero block for the sparse check
-          p = subprocess.Popen(["zstd", "-dc", src], stdout=subprocess.PIPE)
-          f = open(dst, "wb")
-          written = 0
-          while True:
-              chunk = p.stdout.read(1 << 20)
-              if not chunk:
-                  break
-              if chunk == ZERO:
-                  f.seek(len(chunk), os.SEEK_CUR)   # leave a hole
-              else:
-                  f.write(chunk)
-              written += len(chunk)
-          # ensure the file has the full apparent length even if it ends in zeros
-          f.truncate(written)
-          f.close()
-          rc = p.wait()
-          print("decompressed", written, "apparent bytes; zstd rc", rc)
-          PY2
+          python3 .github/zstd_sparse.py disk.zst disk.raw
           rm -f disk.zst
           ls -l disk.raw; du -h disk.raw; df -h "$RUNNER_TEMP" | tail -1
 
