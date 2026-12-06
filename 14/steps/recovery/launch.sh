@@ -243,6 +243,70 @@ while :; do
 done
 say "target is $DISK"
 
+# = FINALIZE MODE: WRITE THE PAYLOAD INTO THE *LIVE* DATA VOLUME AFTER APPLY ============
+#
+# PROVEN FROM APFS (libfsapfs walk of the applied disk): after Apple's installer APPLIES the OS on
+# the reboot that follows the prepare phase, it converts the single `Macintosh HD` volume into a
+# System+Data volume GROUP and RELOCATES everything that was on the old volume into
+# `/Previous Content/` on the new `Macintosh HD - Data` volume - then builds a fresh system. That is
+# exactly why the payload written at the prepare/USR1 instant (`.AppleSetupDone`, the firstboot
+# LaunchDaemon, firstboot.sh, admin.pkg) lives under `/Previous Content/...` and is DEAD: the booted
+# system's live `/private/var` and `/Library` firmlink into the Data volume at their NORMAL paths,
+# where our pre-apply files do not exist. Setup Assistant therefore still shows and the daemon never
+# runs. dockur never hits this because it writes AFTER the install has committed (a second pass), not
+# before.
+#
+# So `install.py` runs a SECOND boot of this Recovery with the already-installed disk attached, and
+# drops a `FINALIZE` marker on the 9p share. In this mode we DO NOT erase and DO NOT run
+# startosinstall: we mount the now-existing `Macintosh HD - Data` volume (the one the booted system's
+# /private/var and /Library firmlink to) and write the first-boot payload at its LIVE paths.
+if [ -e "$SHARE/FINALIZE" ]; then
+    report "FINALIZE-START"
+    DV=""
+    n=0
+    while :; do
+        # the Data volume mounts by name once DiskArbitration is up; keep trying both mount knobs.
+        for v in /Volumes/*; do
+            case "$v" in
+                *"$TARGET_NAME - Data") DV="$v" ;;
+            esac
+        done
+        [ -n "$DV" ] && break
+        /usr/sbin/diskutil mount "$TARGET_NAME - Data" >/dev/null 2>&1 || :
+        n=$((n + 1))
+        [ "$n" -ge 90 ] && { report "FINALIZE-FAIL no Data volume"; say "no '$TARGET_NAME - Data' volume"; exit 1; }
+        sleep 2
+    done
+    say "finalize: Data volume is at $DV"
+    {
+        echo "=== FINALIZE APFS LIST ==="; /usr/sbin/diskutil apfs list 2>&1
+        echo "=== FINALIZE /Volumes ==="; ls -1 /Volumes 2>&1
+    } > "$SHARE/apfs-finalize.txt" 2>&1
+
+    support="$DV/Library/Application Support/easyvm"
+    daemons="$DV/Library/LaunchDaemons"
+    db="$DV/private/var/db"
+    /bin/mkdir -p "$support" "$daemons" "$db" || { report "FINALIZE-FAIL mkdir"; exit 1; }
+    cp -f "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "FINALIZE-FAIL cp firstboot"; exit 1; }
+    cp -f "$SHARE/admin.pkg" "$support/admin.pkg" || { report "FINALIZE-FAIL cp admin"; exit 1; }
+    cp -f "$SHARE/skipsetup.pkg" "$support/skipsetup.pkg" || { report "FINALIZE-FAIL cp skipsetup"; exit 1; }
+    cp -f "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "FINALIZE-FAIL cp agent"; exit 1; }
+    cp -f "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "FINALIZE-FAIL cp plist"; exit 1; }
+    : > "$db/.AppleSetupDone" || { report "FINALIZE-FAIL touch AppleSetupDone"; exit 1; }
+    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" 2>/dev/null || :
+    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" 2>/dev/null || :
+    chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
+    # FLUSH to the block device before the host stops qemu (same reason as the STAGED sync).
+    /bin/sync 2>/dev/null || :; /bin/sync 2>/dev/null || :; sleep 2; /bin/sync 2>/dev/null || :
+    # VERIFY: read the marker/daemon back through the mounted path.
+    v_marker=no; v_daemon=no
+    [ -f "$db/.AppleSetupDone" ] && v_marker=yes
+    [ -f "$daemons/org.easyvm.firstboot.plist" ] && v_daemon=yes
+    report "FINALIZE-VERIFY marker=$v_marker daemon=$v_daemon"
+    report "FINALIZED"
+    exit 0
+fi
+
 # = 3 - ERASE IT =======================================================================
 say "erasing $DISK as APFS \"$TARGET_NAME\""
 diskutil eraseDisk APFS "$TARGET_NAME" GPT "$DISK" || fail "eraseDisk failed"
