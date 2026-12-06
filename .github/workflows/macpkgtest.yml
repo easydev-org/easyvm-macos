@@ -12,7 +12,7 @@ jobs:
         run: |
           set -eux
           # a small sparse disk with an APFS volume group named like a real install target
-          hdiutil create -size 2g -fs APFS -volname "Macintosh HD" -type SPARSE -o "$RUNNER_TEMP/t.dmg"
+          hdiutil create -size 2g -fs APFS -volname "Macintosh HD" -type UDRW -o "$RUNNER_TEMP/t.dmg"
           hdiutil attach "$RUNNER_TEMP/t.dmg"
           V="/Volumes/Macintosh HD"
           ls -la "$V"
