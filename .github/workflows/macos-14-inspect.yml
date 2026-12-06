@@ -36,7 +36,7 @@ jobs:
   inspect:
     # macos-26-intel is Intel (x86_64), the same arch as the guest; APFS mounting works natively.
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
