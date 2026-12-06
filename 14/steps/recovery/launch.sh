@@ -262,6 +262,24 @@ say "target volume is mounted at $TARGET_VOL"
 # and writing the files.
 
 prepare_first_boot() {
+    # = APFS / VOLUME-GROUP DIAGNOSTIC (runs at the USR1 "prepare done" moment) ==========
+    #
+    # This is the ONE fact we could not get from Linux (no APFS reader) and could not pull to a
+    # macOS runner (28GB over a flaky stream). Collected here, in the guest, for free: the full
+    # APFS volume-group layout and roles at the moment we write the payload, plus whether our
+    # writes land on a volume whose role is Data (what the booted system's /private/var maps to).
+    {
+        echo "=== APFS LIST ==="; /usr/sbin/diskutil apfs list 2>&1
+        echo "=== VOLUMES ==="; ls -1 /Volumes 2>&1
+        echo "=== df ==="; /bin/df -h 2>&1
+        for v in /Volumes/*; do
+            [ -d "$v" ] || continue
+            echo "--- $v : role? ---"
+            /usr/sbin/diskutil info "$v" 2>/dev/null | grep -iE "Volume Name|APFS Volume Role|Mount Point|Read-Only|Device Node"
+        done
+    } > "$SHARE/apfs-diag.txt" 2>&1
+    report "apfs-diag written ($(wc -l < "$SHARE/apfs-diag.txt" 2>/dev/null) lines)"
+
     # = dockur/macos's install_bootstrap, VERBATIM IN SHAPE ==============================
     #
     # At the startosinstall "prepare done" signal the target volume is still mounted at $TARGET_VOL.
@@ -354,6 +372,22 @@ if [ "$rc" -ne 0 ]; then
     report "FAILED startosinstall exited $rc"
     fail "startosinstall exited $rc"
 fi
+# POST-INSTALL APFS DIAGNOSTIC: the FINAL volume-group layout, after startosinstall committed. THIS is
+# what the booted system reads /private/var from. Shows whether a Data-role volume now exists and
+# whether our USR1 writes are visible through it.
+{
+    echo "=== POST-INSTALL diskutil apfs list ==="; /usr/sbin/diskutil apfs list 2>&1
+    echo "=== /Volumes ==="; ls -1 /Volumes 2>&1
+    for v in /Volumes/*; do
+        [ -d "$v" ] || continue
+        echo "--- $v ---"
+        /usr/sbin/diskutil info "$v" 2>/dev/null | grep -iE "Volume Name|APFS Volume Role|Mount Point|Read-Only"
+        echo -n "  .AppleSetupDone: "; ls -l "$v/private/var/db/.AppleSetupDone" 2>&1
+        echo -n "  firstboot.plist: "; ls -l "$v/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>&1
+    done
+} > "$SHARE/apfs-post.txt" 2>&1
+report "apfs-post written"
+
 report "PREPARED"
 say "prepared; waiting for reboot"
 while :; do sleep 60; done
