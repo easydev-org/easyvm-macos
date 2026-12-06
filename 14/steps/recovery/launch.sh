@@ -162,8 +162,10 @@ for flag in --agreetolicense --pidtosignal --rebootdelay; do
 done
 # --nointeraction is what dockur passes; MEASURED that SOME Sonoma builds do not list it, so pass it
 # only when this startosinstall advertises it (an unknown flag aborts the install).
+# DO NOT pass --nointeraction: MEASURED that with it startosinstall's prepare can fail with
+# 'No product found ... requires downloading important content'. The flags below are already
+# non-interactive, so it is unnecessary (this matches the earlier STAGED-passing runs).
 NOINTERACTION_FLAG=""
-printf '%s\n' "$USAGE" | grep -q -- '--nointeraction' && NOINTERACTION_FLAG="--nointeraction" || :
 say "startosinstall has every flag this leg needs"
 
 # = 2 - PICK THE TARGET DISK ============================================================

@@ -684,3 +684,36 @@ Scripts）。
    在 STAGED 后，二次进 Recovery 挂 `Macintosh HD - Data`，写 `.AppleSetupDone` + 守护进程 + agent。
 2. **让 OpenCore 能启动到 Recovery**（控制 picker / 提供一个 boot 到 recovery 的开关），同上但用
    Recovery 自带 mount。
+
+## 2026-12-06 完整照搬 dockur 结构后：安装到 STAGED，但首启仍不生效
+
+**逐字读了 dockur/macos 源码**（src/boot.sh, src/entry.sh, src/image.sh 的
+prepareAutomatedRecovery/buildProductPackage/prepareInstallationState, src/install/recovery/launch.sh
+的 run_bootstrapper/install_bootstrap, src/install/firstboot/launch.sh）。dockur 的真实机制**不是**
+`--installpackage`，而是：
+
+1. `prepareInstallationState` 把 launch.sh + admin.pkg + skipsetup.pkg + firstboot.sh + firstboot.plist
+   放进 9p `installstate`。
+2. recovery 的 launch.sh：`diskutil eraseDisk APFS "Macintosh HD"` → **后台 bootstrapper 子 shell**
+   （`--pidtosignal $BOOTSTRAPPER_PID`，`--nointeraction`）→ 其 USR1 trap 里 `installer -pkg
+   skipsetup.pkg -target "$TARGET_VOLUME"`（payload 落 .AppleSetupDone/.skipbuddy，postinstall 写
+   com.apple.SetupAssistant pref）+ `cp admin.pkg + firstboot.plist + firstboot.sh` 到
+   `$TARGET_VOLUME/Library/...` → marker 文件 → 主循环放行 startosinstall。
+3. 真正第一启：`com.dockur.macos.firstboot` LaunchDaemon 跑 firstboot.sh，`installer -pkg admin.pkg`
+   建账号。
+
+**我把这套逐字实现了**（bootstrapper 子 shell + installer -pkg at USR1 + cp 首启文件 + 条件
+--nointeraction；跳过 --installpackage）。实测（console gdk，fresh disk，pristine recovery）：
+- 安装 **STAGED 成功**（`INSTALLING → SKIPSETUP-OK → STAGED`，无 exit 13）✅。
+- 启动后（GUI 帧 mean 229.6）**仍是「Select Your Country or Region」设置助手**，firstboot-beacon
+  **404**（守护进程没跑）。
+
+⇒ 即：**结构已与 dockur 一致、安装成功，但 `installer -pkg -target "$TARGET_VOLUME"` 在 USR1 写进
+`/Volumes/Macintosh HD` 的东西，在最终启动系统里看不到；首启 LaunchDaemon 也没运行**。这与 dockur
+能进桌面的唯一差别只能是 **我们的磁盘/卷布局或固件** 与 dockur（OVMF+其 OpenCore）不同，导致
+USR1 时刻的 `$TARGET_VOLUME/private/var` 不是最终 Data 卷。
+
+### 决定性验证手段缺失
+要看 USR1 时 `/Volumes/Macintosh HD` 到底是哪个卷、以及最终启动系统 Data 卷里有没有我们的
+plist，需要 **在 macOS 侧或 APFS 挂载** 去比对——Linux 侧 guestfish 无 apfs 插件，apfsprogs 只有
+mkfs/fsck 不能挂载。这是继续定位的硬缺口。
