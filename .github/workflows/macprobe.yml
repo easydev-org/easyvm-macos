@@ -1,9 +1,0 @@
-name: macprobe
-on: { workflow_dispatch: {} }
-jobs:
-  p:
-    runs-on: macos-26-intel
-    steps:
-      - run: |
-          df -h / /System/Volumes/Data 2>/dev/null || df -h
-          sysctl -n hw.memsize; sw_vers
