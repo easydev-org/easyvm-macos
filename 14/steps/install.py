@@ -258,15 +258,11 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     # the FINAL volume, so the daemon and agent land where the booted system's launchd reads them.
     # The package is a BUNDLE directory (Distribution + component.pkg/{PackageInfo,Payload,Scripts})
     # built here with cpio+gzip - macOS `installer` accepts it and we need no `xar`.
-    import mkfirstbootpkg  # alongside this file
-    fb_pkg = share / "easyvm-firstboot.pkg"
-    await asyncio.to_thread(
-        mkfirstbootpkg.build, fb_pkg,
-        STEPS / "recovery" / "firstboot.sh",
-        STEPS / "recovery" / "org.easyvm.firstboot.plist",
-        work / "easyvm-agent-macos-amd64",
-        STEPS / "recovery" / "pkg" / "admin.pkg")
-    log_step("built firstboot pkg", "easyvm-firstboot.pkg (daemon + agent + admin.pkg)")
+    # NOTE: a bundle-dir pkg passed via --installpackage was REJECTED by this startosinstall (it
+    # aborted with exit 13), and dockur's flat skipsetup.pkg via --installpackage did not skip the
+    # Setup Assistant either. So --installpackage is not the lever here. The firstboot daemon is
+    # staged into the target (below) and ALSO built as a package on the share for a future attempt,
+    # but not passed to startosinstall.
 
     # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
     #
