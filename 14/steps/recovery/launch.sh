@@ -372,6 +372,21 @@ while kill -0 "$INSTALL_PID" 2>/dev/null; do
     if [ -e "$BOOTSTRAP_DONE" ]; then
         say "releasing startosinstall reboot delay"
         kill -USR1 "$INSTALL_PID" 2>/dev/null || :
+        # AFTER RELEASE, startosinstall finalizes/seals and (on Sonoma) may create/point the Data volume.
+        # Poll briefly for the seal and re-run the write+diagnostic in THIS window, so whatever the
+        # final layout is, we write to it and record it. This is the window the rebootdelay used to hide.
+        rl=0
+        while [ "$rl" -lt 30 ]; do
+            sv=$(/usr/sbin/diskutil info "$TARGET_VOL" 2>/dev/null | /usr/bin/awk '/Sealed:/{print $2}')
+            [ "$sv" = "Yes" ] && break
+            rl=$((rl + 1)); sleep 1
+        done
+        report "POST-RELEASE sealed=$sv"
+        { echo "=== POST-RELEASE apfs list ==="; /usr/sbin/diskutil apfs list 2>&1;           echo "=== /Volumes ==="; ls -1 /Volumes 2>&1;           find /Volumes -maxdepth 6 -name .AppleSetupDone 2>/dev/null;           find /Volumes -maxdepth 7 -name org.easyvm.firstboot.plist 2>/dev/null; } >> "$SHARE/apfs-post.txt" 2>&1
+        # RE-WRITE the payload now, into the finalized layout (the USR1 write was pre-finalize and
+        # discarded). This is the fix: write after the install commits, in the reboot window.
+        say "re-writing payload after finalize"
+        prepare_first_boot && report "POSTRELEASE-WRITE-OK" || report "POSTRELEASE-WRITE-FAIL"
         break
     fi
     if [ -e "$BOOTSTRAP_FAILED" ]; then
