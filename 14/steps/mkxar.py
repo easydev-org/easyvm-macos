@@ -86,8 +86,11 @@ def build_product_pkg(distribution: bytes, component: dict[str, bytes]) -> bytes
     toc_z = zlib.compress(toc_xml, 9)
     heap[0:20] = hashlib.sha1(toc_z).digest()
 
-    size = 28 + len(toc_z) + len(heap)
-    header = struct.pack(">IHHQQI", 0x78617221, size, 1, len(toc_z), len(toc_xml), 1)
+    # The 16-bit `size` field is the HEADER size (28), NOT the total archive size - MEASURED from
+    # dockur's own package: its header says size=28 while the file is 4750 bytes. Total length is
+    # implied by the file itself. (The first version wrongly put the total size here, which overflows
+    # the 16-bit field for any package bigger than 64 KiB - e.g. the ~5 MiB agent.)
+    header = struct.pack(">IHHQQI", 0x78617221, 28, 1, len(toc_z), len(toc_xml), 1)
     return header + toc_z + bytes(heap)
 
 
