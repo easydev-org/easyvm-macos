@@ -806,3 +806,24 @@ rebootdelay（kill -USR1）之后、reboot 之前**发生。所以「先等封�
 
 正在用 macOS runner `macos-14-inspect` 拉已装盘（sparse 解压，fit 136GB），装好后 `hdiutil attach`
 `diskutil apfs list` 看**收尾后的真实卷结构**与我们的文件到底在不在、在哪个卷。
+
+## 2026-12-06 post-release 尝试：USR1 后 startosinstall 立即重启，无写窗口
+
+加了「释放 rebootdelay 后等 Sealed:Yes 再写」并在主循环里 post-release 重写 + 报 STAGED。实测：
+- 主循环 trap 的 prepare 打了 `SKIPSETUP-OK`，但**没有 POST-RELEASE 行** → 主循环的 post-release
+  分支没跑到：`kill -USR1` 后 startosinstall **立即重启**（不等满 rebootdelay），`wait` 返回，循环
+  退出，写窗口不存在。
+- 结论：**只能在 USR1 释放前写**（和 dockur 一样），而这次写入在 finalize 后**不生效**。
+
+### 现在唯一没验证、也最可能的关键点
+USR1 时 apfs-diag 显示只有 `Macintosh HD`（未封卷、29GB）。**finalize 之后是否新建了单独的
+`Macintosh HD - Data` 卷，把 `/private/var` 指过去**，从而把我们写在 System 卷的 `.AppleSetupDone`
+遮住——这是最后一个未证实的假设。要证实必须 `diskutil apfs list` 看**finalize 后**的已装盘。
+
+### 环境硬缺口（三选一才能继续收尾）
+1. 在 **macOS** 上挂这块已装盘看 `diskutil apfs list` —— 但 macOS runner 拉 28GB 反复超时（实测
+   macpull 66 分钟仍未完成）。
+2. runner 装 **apfs-fuse**（Linux 能挂 APFS）。
+3. 给我一台能跑 qemu 的 **macOS/或允许控制 OpenCore 进 Recovery** 做二次挂载。
+已尝试并保留：macos-14-inspect（crane/macpull/sparse 解压）、macpkgtest（证明 installer -pkg 正确）、
+guest apfs 诊断。
