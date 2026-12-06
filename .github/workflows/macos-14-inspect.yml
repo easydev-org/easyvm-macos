@@ -95,7 +95,7 @@ jobs:
           echo "=== mount all volumes on $DISK ==="
           diskutil list "$DISK" | awk '/^ *[0-9]+:/ {print $NF}' | while read -r s; do :; done
           # Mount all APFS volumes (diskutil mountDisk mounts the whole set it understands)
-          diskutil mountDisk -readOnly "$DISK" 2>&1 || diskutil mountDisk "$DISK" 2>&1 || true
+          diskutil mountDisk "$DISK" 2>&1 || true
           sleep 3
           echo "=== /Volumes listing ==="
           ls -1 /Volumes
@@ -130,5 +130,6 @@ jobs:
         if: always()
         run: |
           set -u
+          [ -n "${DISK:-}" ] || exit 0
           diskutil unmountDisk "$DISK" 2>&1 || true
           hdiutil detach "$DISK" 2>&1 || true
