@@ -40,14 +40,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: pull the published disk from ghcr
+      - name: pull the published disk from ghcr (crane; the repo's pull script is Linux-only)
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sh .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" "$RUNNER_TEMP/disk.raw" 3
-          ls -l "$RUNNER_TEMP/disk.raw"
-          du -h "$RUNNER_TEMP/disk.raw" || true
+          # crane is a single static binary that runs natively on macOS and handles the OCI blob
+          # without the Linux-only `stat -c` the repo's own pull-artifact.sh uses.
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o crane.tgz \
+            "https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Darwin_x86_64.tar.gz"
+          tar -xzf crane.tgz crane
+          chmod +x crane
+          ./crane auth login ghcr.io -u "${{ github.actor }}" -p "$GITHUB_TOKEN"
+          echo "pulling easydev-org/easyvm-macos:${{ inputs.from_tag }} -> disk.blob"
+          ./crane pull --format=legacy "easydev-org/easyvm-macos:${{ inputs.from_tag }}" disk.tgz
+          ls -l disk.tgz
+          # MEASURED: the published macos14 manifest is a single layer with mediaType
+          # application/vnd.oci.image.layer.v1.tar (27.9 GB) = an UNCOMPRESSED tar holding disk.raw.
+          # Extract it; if it turns out zstd/gzip-wrapped, handle that too.
+          file disk.tgz
+          case "$(file -b disk.tgz)" in
+            *tar*)      tar -xf disk.tgz -C "$RUNNER_TEMP" && ls -l "$RUNNER_TEMP"/*.raw ;;
+            *Zstandard*) zstd -d -f disk.tgz -o disk.raw ;;
+            *gzip*)     gunzip -c disk.tgz > disk.raw ;;
+            *)          mv disk.tgz disk.raw ;;
+          esac
+          ls -l disk.raw"
+          # raw APFS disk image, whole-disk (own GPT). Truncate/extend if crane gave a lone layer.
+          du -h disk.raw || true
 
       - name: attach the raw disk and list its volumes
         id: attach
