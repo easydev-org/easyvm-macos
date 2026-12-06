@@ -50,27 +50,19 @@ jobs:
           # appending across resets, macOS `stat -f%z` instead of GNU `stat -c`.
           bash .github/macpull.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" "$RUNNER_TEMP/disk.tgz" 40
           ls -l "$RUNNER_TEMP/disk.tgz"
-          df -h "$RUNNER_TEMP" || true
-          # The layer is a tar (MEASURED mediaType ...layer.v1.tar). Probe with `tar -tf` (works for
-          # plain tar and, on BSD tar, zstd/gzip too) and extract the disk.raw member to a file,
-          # deleting the .tgz as we go to stay within the runner's disk. If it is not a tar at all,
-          # treat it as the raw image.
+          file "$RUNNER_TEMP/disk.tgz"
+          echo "free space:"; df -h "$RUNNER_TEMP" | tail -1
+          # MEASURED: `file` reports "Zstandard compressed data" - the layer is a ZSTD-compressed tar
+          # (stage-python publishes with compress: zstd), NOT a plain tar despite the layer mediaType.
+          # Decompress + extract with SPARSE support so the 128GB-apparent disk.raw writes only its
+          # ~29GB of real blocks; delete the .tgz right after to stay within the runner's disk.
           cd "$RUNNER_TEMP"
-          if tar -tf disk.tgz >/dev/null 2>&1; then
-            echo "member list (first 5):"; tar -tf disk.tgz | head -5
-            member=$(tar -tf disk.tgz | grep -E '\.raw$' | head -1)
-            echo "extracting member: ${member:-<first>}"
-            tar -xf disk.tgz "${member}" 2>/dev/null || tar -xf disk.tgz
-            # normalise to disk.raw
-            [ -n "${member:-}" ] && [ -f "${member}" ] && mv -f "${member}" disk.raw
-            [ -f disk.raw ] || mv -f "$(tar -tf disk.tgz | head -1)" disk.raw 2>/dev/null || true
-            rm -f disk.tgz
-          else
-            echo "not a tar; treating as raw"
-            mv -f disk.tgz disk.raw
-          fi
-          ls -l disk.raw
-          df -h "$RUNNER_TEMP" || true
+          zstd -dc disk.tgz | tar -xf - --sparse
+          rm -f disk.tgz
+          raw=$(ls -1 ./*.raw 2>/dev/null | head -1)
+          [ -n "$raw" ] && mv -f "$raw" disk.raw
+          ls -l disk.raw; echo "allocated:"; du -h disk.raw
+          df -h "$RUNNER_TEMP" | tail -1
 
       - name: attach the raw disk and list its volumes
         id: attach
