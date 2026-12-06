@@ -55,6 +55,20 @@ until curl -fsS --max-time 4 -o /dev/null "$SHARE/m14.log"; do
     sleep 5
 done
 
+# = INSTALL skipsetup.pkg AT FIRST BOOT, WHERE SystemVersion.plist EXISTS ================
+#
+# MEASURED (packages.log at USR1): skipsetup.pkg's postinstall printed
+#     "SystemVersion.plist unavailable; skipping Setup Assistant preferences"
+# - at install time the version plist is not there yet, so it only wrote .AppleSetupDone/.skipbuddy
+# and SKIPPED the com.apple.SetupAssistant preference, and Setup Assistant still launched. At the real
+# first boot SystemVersion.plist EXISTS, so installing skipsetup.pkg HERE writes the preference and
+# finishes the suppression before the Setup Assistant session begins (a LaunchDaemon runs first).
+if [ -f "/Library/Application Support/easyvm/skipsetup.pkg" ]; then
+    log "installing skipsetup.pkg at first boot (SystemVersion now present)"
+    /usr/sbin/installer -pkg "/Library/Application Support/easyvm/skipsetup.pkg" -target / -verboseR >>"$LOG" 2>&1 \
+        && log "skipsetup.pkg installed" || log "WARN skipsetup.pkg failed (continuing)"
+fi
+
 # = INSTALL THE ADMIN ACCOUNT PACKAGE (dockur's admin.pkg) ==============================
 #
 # MEASURED: admin.pkg CANNOT run at install/prepare time - its postinstall fails "local user database

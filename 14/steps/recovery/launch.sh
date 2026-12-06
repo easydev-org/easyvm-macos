@@ -298,10 +298,13 @@ prepare_first_boot() {
     mkdir -p "$support" "$daemons" || { report "STAGE-FAIL mkdir"; return 1; }
     cp -f "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "STAGE-FAIL cp firstboot"; return 1; }
     cp -f "$SHARE/admin.pkg" "$support/admin.pkg" || { report "STAGE-FAIL cp admin"; return 1; }
+    # STAGE skipsetup.pkg TOO, to be installed at FIRST BOOT (SystemVersion.plist exists then; at
+    # USR1 it does not, so its SetupAssistant-preference step was skipped and Setup Assistant showed).
+    cp -f "$SHARE/skipsetup.pkg" "$support/skipsetup.pkg" || { report "STAGE-FAIL cp skipsetup"; return 1; }
     cp -f "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL cp agent"; return 1; }
     cp -f "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL cp plist"; return 1; }
-    chown 0:0 "$support/admin.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
-    chmod 0644 "$support/admin.pkg" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
     chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
 
     : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
