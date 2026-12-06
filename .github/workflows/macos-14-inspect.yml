@@ -57,7 +57,9 @@ jobs:
           # Decompress + extract with SPARSE support so the 128GB-apparent disk.raw writes only its
           # ~29GB of real blocks; delete the .tgz right after to stay within the runner's disk.
           cd "$RUNNER_TEMP"
-          zstd -dc disk.tgz | tar -xf - --sparse
+          # macOS bsdtar auto-detects sparse members and writes them sparse on extraction; the GNU
+          # `--sparse` flag is unsupported (MEASURED: "Option --sparse is not supported").
+          zstd -dc disk.tgz | tar -xf -
           rm -f disk.tgz
           raw=$(ls -1 ./*.raw 2>/dev/null | head -1)
           [ -n "$raw" ] && mv -f "$raw" disk.raw
