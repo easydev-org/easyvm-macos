@@ -160,6 +160,10 @@ USAGE=$("$S" --usage 2>&1 || :)
 for flag in --agreetolicense --pidtosignal --rebootdelay; do
     printf '%s\n' "$USAGE" | grep -q -- "$flag" || fail "startosinstall lacks $flag"
 done
+# --nointeraction is what dockur passes; MEASURED that SOME Sonoma builds do not list it, so pass it
+# only when this startosinstall advertises it (an unknown flag aborts the install).
+NOINTERACTION_FLAG=""
+printf '%s\n' "$USAGE" | grep -q -- '--nointeraction' && NOINTERACTION_FLAG="--nointeraction" || :
 say "startosinstall has every flag this leg needs"
 
 # = 2 - PICK THE TARGET DISK ============================================================
@@ -256,95 +260,29 @@ say "target volume is mounted at $TARGET_VOL"
 # and writing the files.
 
 prepare_first_boot() {
-    # = INSTALL THE TWO PACKAGES, DO NOT WRITE LOOSE FILES ==============================
+    # = dockur/macos's install_bootstrap, VERBATIM IN SHAPE ==============================
     #
-    # MEASURED: `cp`/`touch` into "$TARGET_VOL/private/var/..." at this moment does NOT survive to
-    # first boot - the disk reaches the Setup Assistant with no admin and no agent, because
-    # `/private/var` is a firmlink into the APFS Data volume and a raw write lands on the wrong side
-    # of the volume group. `installer -pkg -target "$TARGET_VOL"` knows the group and writes into the
-    # Data volume, so the files survive. That is exactly what dockur/macos does, and it is why its
-    # install reaches a desktop.
-    #
-    # `skipsetup.pkg` lays `.AppleSetupDone` + `.skipbuddy` and generates the Setup Assistant pref;
-    # `admin.pkg` creates the admin account (admin/admin) and sets autologin. Both are dockur/macos's
-    # own MIT-licensed, prebuilt flat packages, staged verbatim on the 9p share.
-    if [ ! -f "$SHARE/skipsetup.pkg" ] || [ ! -f "$SHARE/admin.pkg" ]; then
-        report "STAGE-FAIL packages missing"
-        return 1
-    fi
-    # = ONLY skipsetup.pkg HERE. admin.pkg IS A FIRST-BOOT JOB, NOT AN INSTALL-TIME ONE ======
-    #
-    # MEASURED: installing admin.pkg at this SIGUSR1 moment failed with
-    #     [admin] ERROR: local user database is missing
-    # because `/private/var/db/dslocal/nodes/Default/users` does not exist yet - macOS creates the
-    # local directory-service database DURING first boot, not while startosinstall prepares. dockur
-    # does exactly this split: skipsetup.pkg at prepare time (it only lays marker files), and
-    # admin.pkg at FIRST BOOT (its firstboot/launch.sh waits for the user db, then `installer -pkg`
-    # admin). So admin.pkg is staged as a FILE for the first-boot daemon, not run here.
-    # = TRY THE DATA VOLUME FIRST: mount it and write the payload where the booted system reads it ==
-    #
-    # The booted system's /private/var and /Library live on "Macintosh HD - Data". At SIGUSR1 the
-    # volume GROUP may exist but the Data volume is not auto-mounted. Mount it and write there; if it
-    # is not there yet, fall through to the --installpackage path.
-    for cand in "/Volumes/Macintosh HD - Data" "$TARGET_VOL"; do
-        diskutil mount "$cand" >/dev/null 2>&1 || :
-    done
-    DV=""
-    for cand in "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do
-        [ -d "$cand/private/var" ] && { DV="$cand"; break; }
-    done
-    # WAIT for the Data volume: MEASURED DV-NONE right at SIGUSR1, but startosinstall creates the
-    # volume group as prepare completes and holds a --rebootdelay, so the Data volume appears within
-    # seconds. Poll for it (up to ~2 min), mount, and write the payload THERE.
-    i=0
-    while [ "$i" -lt 60 ]; do
-        for cand in "/Volumes/Macintosh HD - Data"; do
-            diskutil mount "$cand" >/dev/null 2>&1 || :
-        done
-        DV=""
-        for cand in "/Volumes/Macintosh HD - Data"; do
-            [ -d "$cand/private/var" ] && { DV="$cand"; break; }
-        done
-        [ -n "$DV" ] && break
-        i=$((i + 1))
-        sleep 2
-    done
-    if [ -n "$DV" ]; then
-        report "DV-FOUND $DV (after ${i}x2s)"
-        mkdir -p "$DV/private/var/db" "$DV/Library/LaunchDaemons" "$DV/Library/Application Support/easyvm" 2>/dev/null
-        : > "$DV/private/var/db/.AppleSetupDone" && chmod 0644 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null && report "DV-MARKER-OK" || report "DV-MARKER-FAIL"
-        cp "$SHARE/m14-firstboot.sh" "$DV/Library/Application Support/easyvm/firstboot.sh" 2>/dev/null && report "DV-FIRSTBOOT-OK" || report "DV-FIRSTBOOT-FAIL"
-        cp "$SHARE/org.easyvm.firstboot.plist" "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>/dev/null || :
-        cp "$SHARE/admin.pkg" "$DV/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
-        cp "$SHARE/easyvm-agent-macos-amd64" "$DV/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
-        chmod 0755 "$DV/Library/Application Support/easyvm/firstboot.sh" "$DV/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
-        chmod 0644 "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DV/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
-        chown -R 0:0 "$DV/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DV/Library/Application Support/easyvm" 2>/dev/null || :
-    else
-        report "DV-NONE (vols: $(ls /Volumes 2>/dev/null | tr '\n' ' '))"
-    fi
-
-    # skipsetup.pkg is passed to startosinstall with --installpackage (see below), NOT installed here:
-    # MEASURED, `installer -pkg` at this SIGUSR1 moment wrote .AppleSetupDone to /Volumes/Macintosh HD
-    # and it WAS visible then (MARKER-VISIBLE), yet the booted system still showed Setup Assistant -
-    # startosinstall builds/replaces the boot volume after this window, so a USR1 write is discarded.
-    # `--installpackage` makes it part of the install transaction, into the final volume.
-
-    # THE FIRST-BOOT LAUNCHDAEMON + admin.pkg, staged as files. The daemon runs at the real first
-    # boot: it installs admin.pkg (now that dslocal exists) and then our agent.
-    daemons="$TARGET_VOL/Library/LaunchDaemons"
+    # At the startosinstall "prepare done" signal the target volume is still mounted at $TARGET_VOL.
+    # Install the known-good skipsetup.pkg (its payload lays .AppleSetupDone + .skipbuddy and its
+    # postinstall writes the version-specific com.apple.SetupAssistant pref), then stage admin.pkg +
+    # the first-boot LaunchDaemon + script into $TARGET_VOL. The first-boot daemon runs admin.pkg at
+    # real boot to create the user. This is exactly dockur's split and it is why its install reaches a
+    # desktop with no clicks.
     support="$TARGET_VOL/Library/Application Support/easyvm"
-    mkdir -p "$daemons" "$support" || { report "STAGE-FAIL mkdir daemons"; return 1; }
-    cp "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "STAGE-FAIL fetch firstboot.sh"; return 1; }
-    cp "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL fetch firstboot.plist"; return 1; }
-    cp "$SHARE/admin.pkg" "$support/admin.pkg" || { report "STAGE-FAIL fetch admin.pkg"; return 1; }
-    # THE AGENT BINARY, staged INTO THE TARGET so first boot is self-contained (the HTTP share is
-    # per-run and gone once this run ends; firstboot must not depend on it still existing).
-    cp "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL fetch agent"; return 1; }
-    chown 0:0 "$support/firstboot.sh" "$daemons/org.easyvm.firstboot.plist" "$support/admin.pkg" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL chown firstboot"; return 1; }
-    chmod 755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL chmod firstboot.sh"; return 1; }
-    chmod 644 "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL chmod firstboot.plist"; return 1; }
-    chmod 644 "$support/admin.pkg" || { report "STAGE-FAIL chmod admin.pkg"; return 1; }
+    daemons="$TARGET_VOL/Library/LaunchDaemons"
+    say "prepare done; installing skipsetup.pkg + staging firstboot into $TARGET_VOL"
+    /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
+        { report "STAGE-FAIL skipsetup.pkg"; return 1; }
+    report "SKIPSETUP-OK"
+
+    mkdir -p "$support" "$daemons" || { report "STAGE-FAIL mkdir"; return 1; }
+    cp -f "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "STAGE-FAIL cp firstboot"; return 1; }
+    cp -f "$SHARE/admin.pkg" "$support/admin.pkg" || { report "STAGE-FAIL cp admin"; return 1; }
+    cp -f "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL cp agent"; return 1; }
+    cp -f "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL cp plist"; return 1; }
+    chown 0:0 "$support/admin.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+    chmod 0644 "$support/admin.pkg" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+    chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
 
     : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
     return 0
@@ -352,75 +290,68 @@ prepare_first_boot() {
 
 # SIGUSR1 FROM startosinstall MEANS "PREPARE DONE, TARGET STILL MOUNTED" ================
 #
-# The trap writes the payload and signals the installer to drop its reboot delay. If writing fails it
-# signals anyway but records the failure, so the host sees a failed install rather than a boot that
-# silently lacks an account.
-trap 'say "startosinstall signalled: preparing done"; if prepare_first_boot; then say "first-boot payload staged"; report "STAGED"; kill -USR1 "$INSTALL_PID" 2>/dev/null || :; else say "FAILED to stage first-boot payload"; report "FAILED staging"; kill -USR1 "$INSTALL_PID" 2>/dev/null || :; fi' USR1
+# THIS IS dockur/macos's EXACT STRUCTURE, VERBATIM IN SHAPE (src/install/recovery/launch.sh):
+# a SEPARATE bootstrapper subshell owns the --pidtosignal, its USR1 trap installs the Setup Assistant
+# package and stages the first-boot files, signals success through marker FILES, and the main loop
+# releases startosinstall when it sees the marker. Doing the installer call directly in THIS shell's
+# trap deadlocks (installer needs the shell to keep servicing wait()); doing it on the first entry
+# without this structure overwrote the volume. dockur's shape avoids both.
+BOOTSTRAP_READY="$SHARE/.bootstrap.ready"
+BOOTSTRAP_DONE="$SHARE/.bootstrap.done"
+BOOTSTRAP_FAILED="$SHARE/.bootstrap.failed"
+rm -f "$BOOTSTRAP_READY" "$BOOTSTRAP_DONE" "$BOOTSTRAP_FAILED"
+
+run_bootstrapper() {
+    trap '
+        if prepare_first_boot; then
+            say "bootstrap installed"; report "STAGED"; : > "$BOOTSTRAP_DONE"
+        else
+            say "bootstrap FAILED"; report "FAILED staging"; : > "$BOOTSTRAP_FAILED"
+        fi
+        exit 0
+    ' USR1
+    : > "$BOOTSTRAP_READY"
+    while :; do sleep 60; done
+}
 
 say "starting startosinstall on $TARGET_VOL"
 report "INSTALLING"
-"$S" --volume "$TARGET_VOL" --agreetolicense \
-     --installpackage "$SHARE/skipsetup.pkg" \
-     --installpackage "$SHARE/easyvm-firstboot.pkg" \
-     --rebootdelay 300 --pidtosignal $$ &
+run_bootstrapper &
+BOOTSTRAPPER_PID=$!
+
+n=0
+while [ ! -e "$BOOTSTRAP_READY" ]; do
+    n=$((n + 1))
+    [ "$n" -ge 10 ] && { kill "$BOOTSTRAPPER_PID" 2>/dev/null || :; fail "bootstrapper failed to initialize"; }
+    sleep 1
+done
+
+"$S" --volume "$TARGET_VOL" --agreetolicense $NOINTERACTION_FLAG \
+     --rebootdelay 300 --pidtosignal "$BOOTSTRAPPER_PID" &
 INSTALL_PID=$!
 
-wait "$INSTALL_PID"
-rc=$?
-# = `wait` RETURNS 138 WHEN THE USR1 TRAP INTERRUPTS IT, AND THAT IS NOT A FAILURE =====
-#
-# MEASURED while testing this script: `wait` in a shell that has a USR1 trap returns 128+10=138 the
-# moment the trap runs - even though the child is still alive and will exit 0. Taken at face value
-# that reads as "startosinstall exited 138" and fails an install that is WORKING. So the exit code is
-# only trusted once the child is really gone; while it is still alive the wait is retried, and the
-# retry that finally reaps it carries the true status.
 while kill -0 "$INSTALL_PID" 2>/dev/null; do
-    wait "$INSTALL_PID"
-    rc=$?
+    if [ -e "$BOOTSTRAP_DONE" ]; then
+        say "releasing startosinstall reboot delay"
+        kill -USR1 "$INSTALL_PID" 2>/dev/null || :
+        break
+    fi
+    if [ -e "$BOOTSTRAP_FAILED" ]; then
+        say "ERROR: bootstrap failed; cancelling prepared install"
+        kill "$INSTALL_PID" 2>/dev/null || :
+        kill "$BOOTSTRAPPER_PID" 2>/dev/null || :
+        fail "bootstrap installation failed"
+    fi
+    sleep 1
 done
-say "startosinstall exited $rc"
+
+wait "$INSTALL_PID"; rc=$?
+kill "$BOOTSTRAPPER_PID" 2>/dev/null || :
 if [ "$rc" -ne 0 ]; then
-    # KEEP APPLE'S OWN ERROR, which is the only text that says WHY startosinstall failed (exit 13 is
-    # "the installer aborted"; the reason is in /var/log/install.log). Copy it to the share before we
-    # fail, so a failure is diagnosable from the host instead of just "exited 13".
     [ -f /var/log/install.log ] && tail -c 20000 /var/log/install.log > "$SHARE/apple-install.log" 2>/dev/null || :
     report "FAILED startosinstall exited $rc"
     fail "startosinstall exited $rc"
 fi
-
-# = STARTOSINSTALL FINISHED: NOW THE DATA VOLUME EXISTS. WRITE THE PAYLOAD THERE. =========
-#
-# MEASURED: everything written to "/Volumes/Macintosh HD" during the USR1 prepare phase is DISCARDED -
-# that path is the pre-grouop System volume startosinstall rebuilds. The BOOTED system's /private/var
-# and /Library firmlink to the DATA volume, which only exists AFTER startosinstall prepares. So the
-# Setup Assistant markers and the firstboot LaunchDaemon must be written NOW, into
-# "Macintosh HD - Data", in the reboot window (--rebootdelay 300 gives 5 minutes).
-report "POSTWAIT-VOLS: $(ls /Volumes 2>/dev/null | tr '\n' ' ')"
-diskutil mount "/Volumes/Macintosh HD - Data" >/dev/null 2>&1 || :
-DATA_VOL=""
-for cand in "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do
-    [ -d "$cand/private/var" ] && { DATA_VOL="$cand"; break; }
-done
-report "POSTWAIT-DATA: ${DATA_VOL:-NONE}"
-if [ -n "$DATA_VOL" ]; then
-    say "writing first-boot payload into $DATA_VOL"
-    if mkdir -p "$DATA_VOL/private/var/db" "$DATA_VOL/Library/LaunchDaemons" "$DATA_VOL/Library/Application Support/easyvm" 2>>"$LOG"; then
-        : > "$DATA_VOL/private/var/db/.AppleSetupDone" && chmod 0644 "$DATA_VOL/private/var/db/.AppleSetupDone" || report "DATAFAIL setupdone"
-        cp "$SHARE/m14-firstboot.sh" "$DATA_VOL/Library/Application Support/easyvm/firstboot.sh" || report "DATAFAIL cp firstboot"
-        cp "$SHARE/org.easyvm.firstboot.plist" "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" || report "DATAFAIL cp plist"
-        cp "$SHARE/admin.pkg" "$DATA_VOL/Library/Application Support/easyvm/admin.pkg" || report "DATAFAIL cp admin"
-        cp "$SHARE/easyvm-agent-macos-amd64" "$DATA_VOL/Library/Application Support/easyvm/easyvm-agent-macos-amd64" || report "DATAFAIL cp agent"
-        chmod 0755 "$DATA_VOL/Library/Application Support/easyvm/firstboot.sh" "$DATA_VOL/Library/Application Support/easyvm/easyvm-agent-macos-amd64" 2>/dev/null || :
-        chmod 0644 "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DATA_VOL/Library/Application Support/easyvm/admin.pkg" 2>/dev/null || :
-        chown -R 0:0 "$DATA_VOL/Library/LaunchDaemons/org.easyvm.firstboot.plist" "$DATA_VOL/Library/Application Support/easyvm" "$DATA_VOL/private/var/db/.AppleSetupDone" 2>/dev/null || :
-        [ -e "$DATA_VOL/private/var/db/.AppleSetupDone" ] && report "DATAVOL-DONE $DATA_VOL" || report "DATAVOL-MARKER-MISSING"
-    else
-        report "DATAFAIL mkdir $DATA_VOL"
-    fi
-else
-    report "DATAFAIL no data volume found (vols: $(ls /Volumes 2>/dev/null | tr '\n' ' '))"
-fi
-
 report "PREPARED"
 say "prepared; waiting for reboot"
 while :; do sleep 60; done

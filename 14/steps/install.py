@@ -196,22 +196,8 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     early rc.cdrom.sh job cannot run curl (measured). The directory is `<work>/installstate`, and the
     daemon exports that same directory (it sees `work` at its own DAEMON_WORK) via -fsdev path=.
     """
-    import shutil as _sh
     import subprocess
     import sys
-
-    # ENSURE `xar` IS PRESENT: it builds the flat firstboot .pkg (hand-rolling the xar format is not
-    # reliably accepted by startosinstall --installpackage - it aborted with exit 13 on a second run).
-    # This container is Debian with apt (the client image); install it if missing. MEASURED: apt-get
-    # install -y xar cpio works in this image.
-    if not _sh.which("xar"):
-        log_step("install xar", "apt-get install -y xar cpio (builds the firstboot pkg)")
-        subprocess.run(["apt-get", "update", "-qq"], capture_output=True, text=True)
-        r = subprocess.run(["apt-get", "install", "-y", "-qq", "xar", "cpio"],
-                           capture_output=True, text=True)
-        if r.returncode != 0 or not _sh.which("xar"):
-            raise SystemExit("could not install xar (needed for the firstboot pkg): %s"
-                             % (r.stderr or r.stdout)[-300:])
 
     acct = work / "account"
     log_step("build the account and the Recovery payload",
@@ -264,52 +250,14 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
         dst = share / pkg
         await asyncio.to_thread(shutil.copyfile, src, dst)
 
-    # = BUILD A FLAT XAR PACKAGE CARRYING THE FIRSTBOOT DAEMON + AGENT, FOR --installpackage ======
+    # = THE FIRST-BOOT PAYLOAD IS STAGED AS FILES AND INSTALLED VIA `installer -pkg` AT USR1 ==========
     #
-    # MEASURED: files written into the target at the startosinstall SIGUSR1 window do NOT survive
-    # (the disk boots to Setup Assistant with no agent - no beacon, no admin), because the APFS Data
-    # volume only exists AFTER startosinstall commits. `startosinstall --installpackage` installs a
-    # package as part of the transaction, INTO the final volume, so its payload + postinstall land
-    # where the booted system reads them. A BUNDLE-DIRECTORY pkg was REJECTED (exit 13) - the format
-    # it accepts is the FLAT XAR that dockur ships. So mkxar.build_firstboot_pkg builds a flat xar
-    # (Distribution + nested component.pkg/{PackageInfo,Payload,Scripts}, `--compression none`
-    # style, checksum-correct) carrying the firstboot LaunchDaemon, firstboot.sh, the agent, and
-    # admin.pkg; launch.sh passes it via --installpackage.
-    import mkxar  # alongside this file
-    postinstall = (
-        b"#!/bin/sh\n"
-        b"set -u\n"
-        b'T="${3:-/}"; [ "$T" = "/" ] && P="" || P="${T%/}"\n'
-        b'SH=/Volumes/installstate\n'
-        b'log(){ echo "[fbpkg] $*" >> "$SH/postinstall.log" 2>/dev/null || :; }\n'
-        b'log "postinstall start target=$T P=$P"\n'
-        b'B="$P/Library/Application Support/easyvm"; D="$P/Library/LaunchDaemons"\n'
-        b'chmod 0755 "$B/firstboot.sh" "$B/easyvm-agent-macos-amd64" 2>/dev/null || :\n'
-        b'chmod 0644 "$D/org.easyvm.firstboot.plist" "$B/admin.pkg" 2>/dev/null || :\n'
-        b'chown -R 0:0 "$B" "$D/org.easyvm.firstboot.plist" 2>/dev/null || :\n'
-        b'log "payload present: $(ls "$B" 2>/dev/null | tr \"\\n\" \" \")"\n'
-        b'for DV in "$P" "${P%/} - Data" "/Volumes/Macintosh HD - Data" "/Volumes/Macintosh HD"; do\n'
-        b'  log "try DV=$DV exists_private_var=$([ -d "$DV/private/var" ] && echo y || echo n)"\n'
-        b'  if [ -d "$DV/private/var" ] || [ -d "$DV/private/var/db" ] || [ -d "$DV" ]; then\n'
-        b'    mkdir -p "$DV/private/var/db" 2>/dev/null || :\n'
-        b'    if : > "$DV/private/var/db/.AppleSetupDone" 2>/dev/null; then\n'
-        b'      chmod 0644 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null || :\n'
-        b'      chown 0:0 "$DV/private/var/db/.AppleSetupDone" 2>/dev/null || :\n'
-        b'      log "WROTE .AppleSetupDone to $DV"; break\n'
-        b'    else log "write failed at $DV"; fi\n'
-        b'  fi\n'
-        b'done\n'
-        b'log "postinstall done"\n'
-        b'exit 0\n')
-    fb_bytes = await asyncio.to_thread(
-        mkxar.build_firstboot_pkg,
-        (STEPS / "recovery" / "firstboot.sh").read_bytes(),
-        (STEPS / "recovery" / "org.easyvm.firstboot.plist").read_bytes(),
-        (work / "easyvm-agent-macos-amd64").read_bytes(),
-        (STEPS / "recovery" / "pkg" / "admin.pkg").read_bytes(),
-        postinstall)
-    (share / "easyvm-firstboot.pkg").write_bytes(fb_bytes)
-    log_step("built firstboot flat-xar pkg", "%d bytes" % len(fb_bytes))
+    # This mirrors dockur/macos EXACTLY: launch.sh, at the startosinstall "prepare done" signal, runs
+    # `installer -pkg skipsetup.pkg -target "$TARGET_VOL"` (its payload lays .AppleSetupDone +
+    # .skipbuddy, its postinstall writes the Setup Assistant pref) and cp's admin.pkg + the firstboot
+    # LaunchDaemon into the target. The daemon runs admin.pkg at first boot to create the user. We do
+    # NOT use startosinstall --installpackage: MEASURED, this Sonoma startosinstall accepts the package
+    # but never applies its scripts/payload to the final volume.
 
     # = THE AGENT MUST ALSO BE IN THE HTTP SHARE, BECAUSE FIRSTBOOT FETCHES IT OVER HTTP ======
     #
