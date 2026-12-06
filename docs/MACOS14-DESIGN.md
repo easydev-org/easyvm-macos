@@ -658,3 +658,29 @@ Scripts）。
    - 或允许二次进 Recovery 挂 Data 卷检查/写（但 OpenCore 会优先启动已装盘，需能控制 picker）。
 2. **OpenCore 启动顺序不可控**：已装盘装好后，recovery+已装盘一起启动时 OpenCore 总选已装盘
    （实测两次 mean 229.6=设置助手），无法自动进 Recovery 做第二遍 Data 卷写入。
+
+## 2026-12-06 结论：--installpackage 走通（真 xar），但仍不改最终系统
+
+- 在 stage 容器里 `apt-get install -y xar cpio` 成功（Debian，实测），`install.py` 用真 `xar`
+  构建 `easyvm-firstboot.pkg`（`xar -tf` 列出 Distribution + component.pkg/{PackageInfo,Payload,
+  Scripts}，2.25MB）——**startosinstall --installpackage 接受它，安装 PASSED（585s），不再 exit 13**。
+- 但启动后**仍是设置助手**，`postinstall.log` **空**（=pkg 的 postinstall 根本没执行），
+  firstboot barrier 404（守护进程没跑）。
+- ⇒ 这台 Sonoma 的 `startosinstall --installpackage` **只在 prepare 阶段接受包，不在最终系统应用它**
+  （脚本没跑、payload 没落到启动卷的 Data 卷）。
+- 也确认 `--installpackage` **不是** dockur 的手法：dockur 是在 USR1 用 `installer -pkg -target` 装
+  macOS 上 `pkgbuild+productbuild` 生成（带 Bom）的包；我在 USR1 试过（SKIPSETUP-OK），但那时目标是
+  提交前的 System 卷，最终被 startosinstall 覆盖。
+
+### 真正的堵点（需要环境能力）
+`.AppleSetupDone` 和首启 LaunchDaemon 必须在**已装好系统的 Data 卷**上，而：
+- Data 卷在安装过程中（USR1）不存在（DV-NONE，实测）；
+- `--installpackage` 不把它应用到最终系统（postinstall 没跑）；
+- 已装盘 Linux 侧无法挂 APFS（guestfish 无 apfs 插件）验证/写；
+- OpenCore 装好后总启动已装盘，无法自动二进 Recovery 写 Data 卷。
+
+### 两条可行且需要环境支持的路
+1. **提供能挂载 APFS 的工具**（apfs-fuse-dkms 在 Debian 无候选；或允许 macOS 上操作）：install.py
+   在 STAGED 后，二次进 Recovery 挂 `Macintosh HD - Data`，写 `.AppleSetupDone` + 守护进程 + agent。
+2. **让 OpenCore 能启动到 Recovery**（控制 picker / 提供一个 boot 到 recovery 的开关），同上但用
+   Recovery 自带 mount。
