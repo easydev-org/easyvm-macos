@@ -315,6 +315,26 @@ prepare_first_boot() {
     chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
 
     : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
+
+    # = FLUSH THE TARGET VOLUME TO THE BLOCK DEVICE BEFORE STAGED =========================
+    #
+    # THE BUG THIS FIXES (proven from APFS evidence): the published disk.raw root held ONLY
+    # `macOS Install Data` + `.fseventsd` - no `Library/`, no `private/`, no `.AppleSetupDone` -
+    # even though the guest had just written them and reported SKIPSETUP-OK. The host STOPS qemu at
+    # STAGED (to publish the disk), and a hard stop does not flush the guest's APFS page cache to
+    # `disk.raw`: the 9p share is a different fs and flushes immediately (so the REPORT survived),
+    # but the target-volume writes were lost. dockur never sees this because it keeps ONE VM running
+    # through prepare -> reboot -> apply, so the kernel flushes on its own.
+    #
+    # `sync` is the guest telling the kernel to write every dirty page to its block device NOW, so
+    # when the host stops qemu the payload is already on disk.raw. Several calls + a short sleep, so
+    # even a deferred writeback is on the platter before we release qemu.
+    say "flushing target volume to disk before STAGED"
+    /bin/sync 2>/dev/null || :
+    /bin/sync 2>/dev/null || :
+    /bin/sync 2>/dev/null || :
+    sleep 2
+    /bin/sync 2>/dev/null || :
     return 0
 }
 
