@@ -717,3 +717,29 @@ USR1 时刻的 `$TARGET_VOLUME/private/var` 不是最终 Data 卷。
 要看 USR1 时 `/Volumes/Macintosh HD` 到底是哪个卷、以及最终启动系统 Data 卷里有没有我们的
 plist，需要 **在 macOS 侧或 APFS 挂载** 去比对——Linux 侧 guestfish 无 apfs 插件，apfsprogs 只有
 mkfs/fsck 不能挂载。这是继续定位的硬缺口。
+
+## 2026-12-06 决定性验证（真 macOS runner macos-26-intel）：installer -pkg 机制是对的
+
+在 **真 macOS runner** 上做了受控实验（不需要 28GB 盘）：建一个 2GB APFS 卷 `/Volumes/M14TEST`，
+用 macOS 自带 `pkgbuild/productbuild` 把我们 firstboot 包（payload = org.easyvm.firstboot.plist +
+firstboot.sh + admin.pkg；postinstall 写 `.AppleSetupDone`）打出来，`sudo installer -pkg ... -target
+/Volumes/M14TEST` 安装，然后查文件：
+
+```
+installer:PHASE:The software was successfully installed.
+/Volumes/M14TEST/private/var/db/.AppleSetupDone                        <- 有！
+/Volumes/M14TEST/Library/LaunchDaemons/org.easyvm.firstboot.plist  585  <- 有！
+```
+
+**结论：`installer -pkg -target <APFS 卷>` 在真 macOS 上确实把 `.AppleSetupDone` 和 LaunchDaemon
+写到该卷上——机制完全正确**（关键是必须 root；Recovery 里本来就是 root）。
+
+⇒ 所以我们在 Recovery USR1 时 `installer -pkg -target "$TARGET_VOL"` 逻辑本身没错。**问题只剩
+「USR1 时刻的 $TARGET_VOL 是不是最终启动系统的 Data 卷」**——若 startosinstall 之后重建/切换了
+启动卷，写进去的就不在最终系统里。这一点要用**真 macOS 挂载已装 128GB 盘**去比对（每次 Linux 侧
+拉 28GB 都因 runner 60 分钟超时失败）。
+
+### 下一步（最省时的真机验证）
+在 **macOS runner** 上直接拉已装盘（用 Linux runner 先 pull+上传更稳，或缩小盘），`hdiutil attach`
+后 `diskutil apfs list` 看卷组结构、`ls` 各卷确认 payload 落在 System 还是 Data 卷。已把
+`macos-14-inspect.yml` 写好（crane/macpull + zstd 解压），只差绕过 28GB 拉取超时。
