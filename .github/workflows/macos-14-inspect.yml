@@ -52,17 +52,16 @@ jobs:
           ls -l "$RUNNER_TEMP/disk.tgz"
           file "$RUNNER_TEMP/disk.tgz"
           echo "free space:"; df -h "$RUNNER_TEMP" | tail -1
-          # MEASURED: `file` reports "Zstandard compressed data" - the layer is a ZSTD-compressed tar
-          # (stage-python publishes with compress: zstd), NOT a plain tar despite the layer mediaType.
-          # Decompress + extract with SPARSE support so the 128GB-apparent disk.raw writes only its
-          # ~29GB of real blocks; delete the .tgz right after to stay within the runner's disk.
           cd "$RUNNER_TEMP"
-          # macOS bsdtar auto-detects sparse members and writes them sparse on extraction; the GNU
-          # `--sparse` flag is unsupported (MEASURED: "Option --sparse is not supported").
-          zstd -dc disk.tgz | tar -xf -
+          # MEASURED: `file` says Zstandard; `zstd -dc | tar -xf` says "Unrecognized archive format".
+          # So the layer is the RAW disk.raw, zstd-COMPRESSED DIRECTLY (not a tar of it) - stage-python
+          # oci-push compresses the file itself. Decompress straight to disk.raw.
+          if file -b disk.tgz | grep -qi zstandard; then
+            zstd -dc disk.tgz > disk.raw
+          else
+            cp -f disk.tgz disk.raw
+          fi
           rm -f disk.tgz
-          raw=$(ls -1 ./*.raw 2>/dev/null | head -1)
-          [ -n "$raw" ] && mv -f "$raw" disk.raw
           ls -l disk.raw; echo "allocated:"; du -h disk.raw
           df -h "$RUNNER_TEMP" | tail -1
 
