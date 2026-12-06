@@ -792,3 +792,17 @@ dockur 在同窗口写 **不丢**、能进桌面；我们同窗口写 **丢**。
 1. 让 startosinstall **收尾之后**再写：`--rebootdelay` 结束前的「已经 finalize」窗口——可能需要
    监听封卷完成（Volume "Sealed: Yes"）再写，而不是 SIGUSR1 一到就写。
 2. 或**安装后二次进 Recovery** 挂 Data/装好的卷写 marker+守护进程（需能控制 OpenCore 进 Recovery）。
+
+## 2026-12-06 seal 等待实验：startosinstall 在 rebootdelay 期间不封卷
+
+在 USR1 后等待 `diskutil info "$TARGET_VOL"` 出现 `Sealed:Yes`（最多 90s，m14.log 无 SEALED 行）：
+**卷在 startosinstall 停在 --rebootdelay 期间一直是 Sealed:No**，从不封卷。⇒ 封卷/收尾只在**释放
+rebootdelay（kill -USR1）之后、reboot 之前**发生。所以「先等封卷再写」在 release 之前不成立——写
+窗口不在那里。
+
+这把问题收敛到一个明确的竞争窗口：**释放 startosinstall 后它在收尾→封卷→reboot，我们要在这几十秒
+里把 marker/守护进程写进它正在收尾的卷**；或者写入被收尾覆盖。dockur 也在 release 前写却成功，说明
+**差别不在时机而在卷/固件**（我们的 OpenCore boot.img vs dockur 的 OVMF）。
+
+正在用 macOS runner `macos-14-inspect` 拉已装盘（sparse 解压，fit 136GB），装好后 `hdiutil attach`
+`diskutil apfs list` 看**收尾后的真实卷结构**与我们的文件到底在不在、在哪个卷。
