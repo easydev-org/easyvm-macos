@@ -35,7 +35,7 @@ jobs:
           pkgbuild --root "$W/root" --identifier com.easyvm.install.firstboot --version 1.0 --scripts "$W/scripts" "$W/fb.pkg"
           productbuild --package "$W/fb.pkg" --identifier com.easyvm.install.firstboot --version 1.0 "$RUNNER_TEMP/easyvm-firstboot.pkg"
           echo "=== install into $V ==="
-          installer -pkg "$RUNNER_TEMP/easyvm-firstboot.pkg" -target "$V" -verboseR 2>&1 || echo "INSTALLER-RC=$?"
+          sudo installer -pkg "$RUNNER_TEMP/easyvm-firstboot.pkg" -target "$V" -verboseR 2>&1 || echo "INSTALLER-RC=$?"
           echo "=== inspect $V ==="
           ls -la "$V/private/var/db/.AppleSetupDone" || echo "NO MARKER"
           ls -la "$V/Library/LaunchDaemons/org.easyvm.firstboot.plist" || echo "NO PLIST"
