@@ -280,14 +280,29 @@ prepare_first_boot() {
     } > "$SHARE/apfs-diag.txt" 2>&1
     report "apfs-diag written ($(wc -l < "$SHARE/apfs-diag.txt" 2>/dev/null) lines)"
 
+    # = WAIT FOR THE INSTALL TO FINALIZE, THEN WRITE =====================================
+    #
+    # MEASURED (guest apfs-diag at the USR1 instant): Macintosh HD is Sealed:No and only ~29GB copied;
+    # startosinstall FINALIZES/SEALS the volume AFTER the USR1 signal, and files written in the
+    # prepare->finalize gap are discarded (that is why the marker AND the LaunchDaemon both vanish and
+    # the first-boot daemon never runs). So we wait until the volume reports Sealed:Yes (the install
+    # has committed) and only THEN write the payload + install skipsetup.pkg. --rebootdelay 300 gives
+    # a 5-minute window after finalize before the reboot.
+    say "waiting for $TARGET_VOL to seal (install finalize) before writing"
+    k=0
+    while [ "$k" -lt 45 ]; do
+        sealed=$(/usr/sbin/diskutil info "$TARGET_VOL" 2>/dev/null | /usr/bin/awk '/Sealed:/{print $2}')
+        [ "$sealed" = "Yes" ] && { report "SEALED after ${k}x2s"; break; }
+        k=$((k + 1)); sleep 2
+    done
+    say "post-seal write (sealed=$sealed)"
+
     # = dockur/macos's install_bootstrap, VERBATIM IN SHAPE ==============================
     #
-    # At the startosinstall "prepare done" signal the target volume is still mounted at $TARGET_VOL.
     # Install the known-good skipsetup.pkg (its payload lays .AppleSetupDone + .skipbuddy and its
     # postinstall writes the version-specific com.apple.SetupAssistant pref), then stage admin.pkg +
     # the first-boot LaunchDaemon + script into $TARGET_VOL. The first-boot daemon runs admin.pkg at
-    # real boot to create the user. This is exactly dockur's split and it is why its install reaches a
-    # desktop with no clicks.
+    # real boot to create the user.
     support="$TARGET_VOL/Library/Application Support/easyvm"
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     say "prepare done; installing skipsetup.pkg + staging firstboot into $TARGET_VOL"
