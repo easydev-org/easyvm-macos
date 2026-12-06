@@ -770,3 +770,25 @@ skipsetup.pkg → admin.pkg → agent；launch.sh 把 skipsetup.pkg 也 stage �
 之前多次 beacon 404 = 守护进程没跑（或没落到最终卷）。这次诊断证明 USR1 写入的是 Macintosh HD
 (最终卷)，但首启守护进程仍需实测 beacon 才能确认。下一轮：装完启动，看 `firstboot-beacon` 是否
 出现、设置助手是否消失、agent 是否 `/healthz`。
+
+## 2026-12-06 实测：skipsetup 改到首启仍没跳过设置助手；首启守护进程根本没运行
+
+用真 workflow 装（PASSED 701s）+ smoke 启动（帧 page-boot-72.png，mean 229.6）：
+- **仍是「Select Your Country or Region」设置助手** —— skipsetup.pkg 挪到第一启安装也没生效。
+- **firstboot-beacon 仍 404、agent 不连** —— 首启 LaunchDaemon `org.easyvm.firstboot` **根本没运行**。
+
+APFS 诊断已证明 USR1 时 `$TARGET_VOL`=Macintosh HD 就是最终启动卷（29GB 系统在里面）。但把
+`.AppleSetupDone` / LaunchDaemon / pkg **写在「prepare done」→「startosinstall 收尾封卷」之间**，收尾
+时会把这些写入丢弃/不认——所以最终系统里没有我们的 marker、没有 LaunchDaemon，守护进程自然不跑，
+skipsetup 也无从执行。
+
+### 结论（和 dockur 的真实差异）
+dockur 在同窗口写 **不丢**、能进桌面；我们同窗口写 **丢**。差别指向 **startosinstall 的收尾/封卷
+行为** 或 **我们用的 OpenCore/固件与 dockur 的 OVMF** 导致窗口/卷状态不同。要精确比对，需要把这台
+**已装好、但首启没生效** 的盘拿去做 **收尾后** 的 APFS 检查（macOS 侧）——Linux 无 APFS，macOS 拉
+28GB 又超时。已把 macos-14-inspect、macpkgtest、guest APFS 诊断都留在仓库。
+
+### 下一步（两条真正可行）
+1. 让 startosinstall **收尾之后**再写：`--rebootdelay` 结束前的「已经 finalize」窗口——可能需要
+   监听封卷完成（Volume "Sealed: Yes"）再写，而不是 SIGUSR1 一到就写。
+2. 或**安装后二次进 Recovery** 挂 Data/装好的卷写 marker+守护进程（需能控制 OpenCore 进 Recovery）。
