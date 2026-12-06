@@ -196,8 +196,22 @@ async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     early rc.cdrom.sh job cannot run curl (measured). The directory is `<work>/installstate`, and the
     daemon exports that same directory (it sees `work` at its own DAEMON_WORK) via -fsdev path=.
     """
+    import shutil as _sh
     import subprocess
     import sys
+
+    # ENSURE `xar` IS PRESENT: it builds the flat firstboot .pkg (hand-rolling the xar format is not
+    # reliably accepted by startosinstall --installpackage - it aborted with exit 13 on a second run).
+    # This container is Debian with apt (the client image); install it if missing. MEASURED: apt-get
+    # install -y xar cpio works in this image.
+    if not _sh.which("xar"):
+        log_step("install xar", "apt-get install -y xar cpio (builds the firstboot pkg)")
+        subprocess.run(["apt-get", "update", "-qq"], capture_output=True, text=True)
+        r = subprocess.run(["apt-get", "install", "-y", "-qq", "xar", "cpio"],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not _sh.which("xar"):
+            raise SystemExit("could not install xar (needed for the firstboot pkg): %s"
+                             % (r.stderr or r.stdout)[-300:])
 
     acct = work / "account"
     log_step("build the account and the Recovery payload",
