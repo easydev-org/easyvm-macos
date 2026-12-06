@@ -633,3 +633,28 @@ Linux 无 xar 二进制 → 需用 Python 手写 xar（可行，已验证能生�
 
 或另一条路：接受设置助手，用**程序化 UI**（vm.click/type 在 country 页点 Continue + 建账号）
 走完首启——但这违背「无 GUI 点击」原则。
+
+## 2026-12-06 flat-xar firstboot pkg：installer 接受了，但仍未跳过设置助手
+
+`mkxar.py` 手写 flat xar（header + zlib TOC + heap；header 的 `size` 字段=28 是**头长**不是总长，
+这点搞错会让 >64KiB 的包 struct 溢出；checksum=sha1(压缩TOC) 放 heap[0:20]；条目 `application/
+octet-stream` 不压缩，仿 `xar --compression none`；component.pkg 为嵌套目录含 PackageInfo/Payload/
+Scripts）。
+
+实测（console ginsp，fresh disk）：
+- `easyvm-firstboot.pkg`（2.25MB，含 LaunchDaemon+firstboot.sh+agent+admin.pkg）经
+  `--installpackage` **被 startosinstall 接受，不再 exit 13**（bundle-dir 会 exit 13；flat xar 不会）
+  → **installer 认可我手写的 xar 格式** ✅。安装照常到 STAGED。
+- 但启动后：**仍是「Select Your Country or Region」设置助手**；daemon 的 firstboot-beacon **404**
+  （守护进程没跑）。
+
+⇒ 即：`--installpackage` 接受了 pkg（没 abort），但 **payload/postinstall 没有按预期落到最终启动卷**，
+或守护进程没被 launchd 加载。这与之前 dockur flat pkg 也不生效一致。
+
+### 环境能力缺口（导致无法继续定位）
+1. **无 APFS 读取**：runner 的 libguestfs/guestfish **不支持 APFS**（实测 `no apfs plugin`），
+   Linux 侧无法挂载已装盘去确认 firstboot plist/agent 到底在不在最终卷。需要二选一才能继续：
+   - 环境提供 `xar`（客户端镜像 apt 装 libxar/xar）；
+   - 或允许二次进 Recovery 挂 Data 卷检查/写（但 OpenCore 会优先启动已装盘，需能控制 picker）。
+2. **OpenCore 启动顺序不可控**：已装盘装好后，recovery+已装盘一起启动时 OpenCore 总选已装盘
+   （实测两次 mean 229.6=设置助手），无法自动进 Recovery 做第二遍 Data 卷写入。
