@@ -12,8 +12,10 @@ jobs:
         run: |
           set -eux
           # a small sparse disk with an APFS volume group named like a real install target
-          hdiutil create -size 2g -fs APFS -volname "Macintosh HD" -type UDRW -o "$RUNNER_TEMP/t.dmg"
-          hdiutil attach "$RUNNER_TEMP/t.dmg"
+          # SPARSE image, APFS. hdiutil appends .sparseimage, so attach that exact path.
+          hdiutil create -size 2g -fs APFS -volname "Macintosh HD" -type SPARSE -o "$RUNNER_TEMP/t"
+          hdiutil attach "$RUNNER_TEMP/t.sparseimage"
+          sleep 2
           V="/Volumes/Macintosh HD"
           ls -la "$V"
           # build our firstboot pkg with real xar (installed via brew is slow; use python zip? no - use
