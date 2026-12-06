@@ -34,8 +34,8 @@ permissions:
 
 jobs:
   inspect:
-    # macos-13 is Intel (x86_64) like the guest; APFS mounting is arch-neutral so macos-14 also works.
-    runs-on: macos-13
+    # macos-26-intel is Intel (x86_64), the same arch as the guest; APFS mounting works natively.
+    runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
