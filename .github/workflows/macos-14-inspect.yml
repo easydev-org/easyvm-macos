@@ -50,16 +50,27 @@ jobs:
           # appending across resets, macOS `stat -f%z` instead of GNU `stat -c`.
           bash .github/macpull.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" "$RUNNER_TEMP/disk.tgz" 40
           ls -l "$RUNNER_TEMP/disk.tgz"
-          # the layer mediaType is application/vnd.oci.image.layer.v1.tar = an UNCOMPRESSED tar
-          # holding disk.raw. Extract; handle zstd/gzip just in case.
-          file "$RUNNER_TEMP/disk.tgz"
-          case "$(file -b "$RUNNER_TEMP/disk.tgz")" in
-            *tar*)      tar -xf "$RUNNER_TEMP/disk.tgz" -C "$RUNNER_TEMP" && ls -l "$RUNNER_TEMP"/*.raw ;;
-            *Zstandard*) zstd -d -f "$RUNNER_TEMP/disk.tgz" -o "$RUNNER_TEMP/disk.raw" ;;
-            *gzip*)     gunzip -c "$RUNNER_TEMP/disk.tgz" > "$RUNNER_TEMP/disk.raw" ;;
-            *)          mv "$RUNNER_TEMP/disk.tgz" "$RUNNER_TEMP/disk.raw" ;;
-          esac
-          ls -l "$RUNNER_TEMP/disk.raw"
+          df -h "$RUNNER_TEMP" || true
+          # The layer is a tar (MEASURED mediaType ...layer.v1.tar). Probe with `tar -tf` (works for
+          # plain tar and, on BSD tar, zstd/gzip too) and extract the disk.raw member to a file,
+          # deleting the .tgz as we go to stay within the runner's disk. If it is not a tar at all,
+          # treat it as the raw image.
+          cd "$RUNNER_TEMP"
+          if tar -tf disk.tgz >/dev/null 2>&1; then
+            echo "member list (first 5):"; tar -tf disk.tgz | head -5
+            member=$(tar -tf disk.tgz | grep -E '\.raw$' | head -1)
+            echo "extracting member: ${member:-<first>}"
+            tar -xf disk.tgz "${member}" 2>/dev/null || tar -xf disk.tgz
+            # normalise to disk.raw
+            [ -n "${member:-}" ] && [ -f "${member}" ] && mv -f "${member}" disk.raw
+            [ -f disk.raw ] || mv -f "$(tar -tf disk.tgz | head -1)" disk.raw 2>/dev/null || true
+            rm -f disk.tgz
+          else
+            echo "not a tar; treating as raw"
+            mv -f disk.tgz disk.raw
+          fi
+          ls -l disk.raw
+          df -h "$RUNNER_TEMP" || true
 
       - name: attach the raw disk and list its volumes
         id: attach
