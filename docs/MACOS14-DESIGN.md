@@ -827,3 +827,30 @@ USR1 时 apfs-diag 显示只有 `Macintosh HD`（未封卷、29GB）。**finaliz
 3. 给我一台能跑 qemu 的 **macOS/或允许控制 OpenCore 进 Recovery** 做二次挂载。
 已尝试并保留：macos-14-inspect（crane/macpull/sparse 解压）、macpkgtest（证明 installer -pkg 正确）、
 guest apfs 诊断。
+
+## 2026-12-06 决定性证据：apply 之后写入全被挪进 /Previous Content
+
+用 libfsapfs（无 FUSE，直接读 APFS）写的小程序 `apfsls`/`apfsfind`，对**apply 之后**的已装盘
+（smoke 引导 prepared 盘触发 Apple installer 应用后，盘从 29GB 涨到 31.5GB）做卷级遍历：
+
+- **6 个卷**：`Macintosh HD - Data`、`Preboot`、`Recovery`、`Macintosh HD`（System，带
+  `com.apple.os.update-*` 快照）、`Update`、`VM`。**apply 之后才出现独立的 Data 卷**（prepare
+  时刻只有单卷 `Macintosh HD`）。
+- 我们 USR1 时刻写进目标卷的所有东西，**整整齐齐躺在 Data 卷的 `/Previous Content/` 下**：
+  ```
+  /Previous Content/private/var/db/.AppleSetupDone
+  /Previous Content/Library/LaunchDaemons/org.easyvm.firstboot.plist
+  /Previous Content/Library/Application Support/easyvm/{firstboot.sh,admin.pkg,skipsetup.pkg,agent}
+  ```
+- 而**live** Data 卷 `private/var/db/.AppleSetupDone` = MISSING；live `Library/LaunchDaemons/` 为空。
+
+### 结论（钉死）
+`sync` 修复是**对的**（payload 确实落盘了，不再是 stop 时丢页），但**写入时机错**：
+Apple 在 reboot 后「apply」阶段把单卷转成 System+Data 卷组，**把原有卷内容整体搬到
+`/Previous Content/`**，然后装入全新系统。于是 `.AppleSetupDone`/LaunchDaemon 全在死路径，首启
+自然看不到 → Setup Assistant 照常出现、agent 不跑。
+
+⇒ 必须把 payload 放到 **apply 之后 live Data 卷的路径**，而 Data 卷在 prepare 时还不存在。
+这正是 dockur 与我们的**结构性差别**待解之处：dockur 也在 USR1 写 target 却成功——下一步核对
+dockur 是否走 in-place（不搬 Previous Content）或首启有迁移机制。当前已把 `macos14.raw`
+（apply 后）留在 console，可继续用 `apfsls` 逐路径核对「首启是否把 Previous Content 迁回」。
