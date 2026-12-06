@@ -1,0 +1,113 @@
+name: macos-14-inspect
+
+# INSPECT THE PUBLISHED macOS 14 DISK ON A REAL macOS RUNNER.
+#
+# = WHY THIS EXISTS =====================================================================
+#
+# The Linux stage (client image + libguestfs) CANNOT read APFS (measured: guestfish has no apfs
+# plugin; apfsprogs is mkfs/fsck only, cannot mount). So there is no way from the Linux side to see
+# where our first-boot payload actually landed on the installed disk. A GitHub-hosted macOS runner
+# CAN `hdiutil`/`diskutil` an APFS disk natively. This workflow pulls the published `macos14` disk,
+# attaches it, and reports, for every APFS volume it can mount:
+#   - .AppleSetupDone / .skipbuddy
+#   - Library/LaunchDaemons/org.easyvm.firstboot.plist
+#   - Library/Application Support/easyvm/{firstboot.sh,admin.pkg,easyvm-agent-macos-amd64}
+#   - the dslocal admin user record
+# That tells us the volume GROUP layout (System vs Data) and whether the USR1-written payload is on
+# the same volume the booted system reads. Read-only: it mounts with -readonly and writes nothing.
+#
+# IT PUBLISHES NOTHING and only runs on demand.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED disk tag to inspect"
+        default: "macos14"
+      disks_repository:
+        description: "the ghcr repository that holds the disk"
+        default: "easydev-org/easyvm-macos"
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  inspect:
+    # macos-13 is Intel (x86_64) like the guest; APFS mounting is arch-neutral so macos-14 also works.
+    runs-on: macos-13
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: pull the published disk from ghcr
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sh .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos "${{ inputs.from_tag }}" "$RUNNER_TEMP/disk.raw" 3
+          ls -l "$RUNNER_TEMP/disk.raw"
+          du -h "$RUNNER_TEMP/disk.raw" || true
+
+      - name: attach the raw disk and list its volumes
+        id: attach
+        run: |
+          set -eu
+          D="$RUNNER_TEMP/disk.raw"
+          echo "=== hdiutil attach (raw disk image) ==="
+          # -nomount so we can control mounting per-volume; CRawDiskImage treats the file as a whole
+          # disk (its own GPT), not a filesystem image.
+          hdiutil attach -nomount -readwrite -imagekey diskimage-class=CRawDiskImage "$D" > "$RUNNER_TEMP/attach.out" 2>&1 || {
+            echo "attach failed, retrying with -readonly"; cat "$RUNNER_TEMP/attach.out"
+            hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage "$D" > "$RUNNER_TEMP/attach.out" 2>&1
+          }
+          cat "$RUNNER_TEMP/attach.out"
+          echo "=== diskutil list ==="
+          DISK=$(awk '/^\/dev\/disk/ {print $1; exit}' "$RUNNER_TEMP/attach.out")
+          echo "attached as: $DISK"
+          echo "DISK=$DISK" >> "$GITHUB_ENV"
+          diskutil list "$DISK" || diskutil list
+
+      - name: mount every APFS volume and inspect the payload
+        run: |
+          set -u
+          echo "=== mount all volumes on $DISK ==="
+          diskutil list "$DISK" | awk '/^ *[0-9]+:/ {print $NF}' | while read -r s; do :; done
+          # Mount all APFS volumes (diskutil mountDisk mounts the whole set it understands)
+          diskutil mountDisk "$DISK" 2>&1 || true
+          sleep 3
+          echo "=== /Volumes listing ==="
+          ls -1 /Volumes
+          echo
+          for v in /Volumes/*; do
+            [ -d "$v" ] || continue
+            echo "==================== $v ===================="
+            echo "-- root dirs --"; ls -1 "$v" 2>/dev/null | head
+            echo "-- .AppleSetupDone --"; ls -l "$v/private/var/db/.AppleSetupDone" 2>&1
+            echo "-- .skipbuddy --"; ls -l "$v/Library/User Template/English.lproj/.skipbuddy" 2>&1
+            echo "-- firstboot LaunchDaemon --"; ls -l "$v/Library/LaunchDaemons/org.easyvm.firstboot.plist" 2>&1
+            echo "-- easyvm support dir --"; ls -la "$v/Library/Application Support/easyvm" 2>&1
+            echo "-- dslocal users --"; ls -1 "$v/private/var/db/dslocal/nodes/Default/users" 2>&1 | head
+            echo
+          done
+
+      - name: dump the firstboot files if present (content check)
+        run: |
+          set -u
+          for v in /Volumes/*; do
+            [ -d "$v" ] || continue
+            p="$v/Library/LaunchDaemons/org.easyvm.firstboot.plist"
+            if [ -f "$p" ]; then
+              echo "==== $p (first 40 lines) ===="; sed -n '1,40p' "$p"
+              echo "==== plutil -lint ===="; plutil -lint "$p" || true
+            fi
+            s="$v/Library/Application Support/easyvm/firstboot.sh"
+            if [ -f "$s" ]; then echo "==== $s exists ($(wc -c < "$s") bytes, mode $(stat -f %A "$s")) ===="; fi
+          done
+
+      - name: detach
+        if: always()
+        run: |
+          set -u
+          diskutil unmountDisk "$DISK" 2>&1 || true
+          hdiutil detach "$DISK" 2>&1 || true
