@@ -13,10 +13,10 @@ jobs:
           set -eux
           # a small sparse disk with an APFS volume group named like a real install target
           # SPARSE image, APFS. hdiutil appends .sparseimage, so attach that exact path.
-          hdiutil create -size 2g -fs APFS -volname "Macintosh HD" -type SPARSE -o "$RUNNER_TEMP/t"
+          hdiutil create -size 2g -fs APFS -volname "M14TEST" -type SPARSE -o "$RUNNER_TEMP/t"
           hdiutil attach "$RUNNER_TEMP/t.sparseimage"
           sleep 2
-          V="/Volumes/Macintosh HD"
+          V="/Volumes/M14TEST"
           ls -la "$V"
           # build our firstboot pkg with real xar (installed via brew is slow; use python zip? no - use
           # pkgbuild/productbuild which ship with macOS)
@@ -35,7 +35,7 @@ jobs:
           pkgbuild --root "$W/root" --identifier com.easyvm.install.firstboot --version 1.0 --scripts "$W/scripts" "$W/fb.pkg"
           productbuild --package "$W/fb.pkg" --identifier com.easyvm.install.firstboot --version 1.0 "$RUNNER_TEMP/easyvm-firstboot.pkg"
           echo "=== install into $V ==="
-          installer -pkg "$RUNNER_TEMP/easyvm-firstboot.pkg" -target "$V" -verboseR
+          installer -pkg "$RUNNER_TEMP/easyvm-firstboot.pkg" -target "$V" -verboseR 2>&1 || echo "INSTALLER-RC=$?"
           echo "=== inspect $V ==="
           ls -la "$V/private/var/db/.AppleSetupDone" || echo "NO MARKER"
           ls -la "$V/Library/LaunchDaemons/org.easyvm.firstboot.plist" || echo "NO PLIST"
