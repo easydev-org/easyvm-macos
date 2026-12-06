@@ -66,7 +66,7 @@ jobs:
             *gzip*)     gunzip -c disk.tgz > disk.raw ;;
             *)          mv disk.tgz disk.raw ;;
           esac
-          ls -l disk.raw"
+          ls -l disk.raw
           # raw APFS disk image, whole-disk (own GPT). Truncate/extend if crane gave a lone layer.
           du -h disk.raw || true
 
@@ -78,10 +78,10 @@ jobs:
           echo "=== hdiutil attach (raw disk image) ==="
           # -nomount so we can control mounting per-volume; CRawDiskImage treats the file as a whole
           # disk (its own GPT), not a filesystem image.
-          hdiutil attach -nomount -readwrite -imagekey diskimage-class=CRawDiskImage "$D" > "$RUNNER_TEMP/attach.out" 2>&1 || {
-            echo "attach failed, retrying with -readonly"; cat "$RUNNER_TEMP/attach.out"
-            hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage "$D" > "$RUNNER_TEMP/attach.out" 2>&1
-          }
+          # READONLY: we must not corrupt the published disk. CRawDiskImage = the file is a whole
+          # disk with its own GPT/APFS, not a single filesystem image.
+          hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage "$D" > "$RUNNER_TEMP/attach.out" 2>&1 || {
+            echo "attach failed"; cat "$RUNNER_TEMP/attach.out"; exit 1; }
           cat "$RUNNER_TEMP/attach.out"
           echo "=== diskutil list ==="
           DISK=$(awk '/^\/dev\/disk/ {print $1; exit}' "$RUNNER_TEMP/attach.out")
@@ -95,7 +95,7 @@ jobs:
           echo "=== mount all volumes on $DISK ==="
           diskutil list "$DISK" | awk '/^ *[0-9]+:/ {print $NF}' | while read -r s; do :; done
           # Mount all APFS volumes (diskutil mountDisk mounts the whole set it understands)
-          diskutil mountDisk "$DISK" 2>&1 || true
+          diskutil mountDisk -readOnly "$DISK" 2>&1 || diskutil mountDisk "$DISK" 2>&1 || true
           sleep 3
           echo "=== /Volumes listing ==="
           ls -1 /Volumes
