@@ -53,8 +53,10 @@ jobs:
           tar -xzf crane.tgz crane
           chmod +x crane
           ./crane auth login ghcr.io -u "${{ github.actor }}" -p "$GITHUB_TOKEN"
-          echo "pulling easydev-org/easyvm-macos:${{ inputs.from_tag }} -> disk.blob"
-          ./crane pull --format=legacy "easydev-org/easyvm-macos:${{ inputs.from_tag }}" disk.tgz
+          # FULL ghcr.io/ PREFIX: without it crane resolves against docker.io (MEASURED: an
+          # UNAUTHORIZED from index.docker.io). crane pull writes an OCI-layout tar.
+          echo "pulling ghcr.io/easydev-org/easyvm-macos:${{ inputs.from_tag }}"
+          ./crane pull "ghcr.io/easydev-org/easyvm-macos:${{ inputs.from_tag }}" disk.tgz
           ls -l disk.tgz
           # MEASURED: the published macos14 manifest is a single layer with mediaType
           # application/vnd.oci.image.layer.v1.tar (27.9 GB) = an UNCOMPRESSED tar holding disk.raw.
