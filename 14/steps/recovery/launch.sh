@@ -288,14 +288,6 @@ prepare_first_boot() {
     # the first-boot daemon never runs). So we wait until the volume reports Sealed:Yes (the install
     # has committed) and only THEN write the payload + install skipsetup.pkg. --rebootdelay 300 gives
     # a 5-minute window after finalize before the reboot.
-    say "waiting for $TARGET_VOL to seal (install finalize) before writing"
-    k=0
-    while [ "$k" -lt 45 ]; do
-        sealed=$(/usr/sbin/diskutil info "$TARGET_VOL" 2>/dev/null | /usr/bin/awk '/Sealed:/{print $2}')
-        [ "$sealed" = "Yes" ] && { report "SEALED after ${k}x2s"; break; }
-        k=$((k + 1)); sleep 2
-    done
-    say "post-seal write (sealed=$sealed)"
 
     # = dockur/macos's install_bootstrap, VERBATIM IN SHAPE ==============================
     #
@@ -342,7 +334,7 @@ rm -f "$BOOTSTRAP_READY" "$BOOTSTRAP_DONE" "$BOOTSTRAP_FAILED"
 run_bootstrapper() {
     trap '
         if prepare_first_boot; then
-            say "bootstrap installed"; report "STAGED"; : > "$BOOTSTRAP_DONE"
+            say "bootstrap installed (pre-finalize)"; : > "$BOOTSTRAP_DONE"
         else
             say "bootstrap FAILED"; report "FAILED staging"; : > "$BOOTSTRAP_FAILED"
         fi
@@ -386,7 +378,10 @@ while kill -0 "$INSTALL_PID" 2>/dev/null; do
         # RE-WRITE the payload now, into the finalized layout (the USR1 write was pre-finalize and
         # discarded). This is the fix: write after the install commits, in the reboot window.
         say "re-writing payload after finalize"
-        prepare_first_boot && report "POSTRELEASE-WRITE-OK" || report "POSTRELEASE-WRITE-FAIL"
+        if prepare_first_boot; then report "POSTRELEASE-WRITE-OK"; else report "POSTRELEASE-WRITE-FAIL"; fi
+        # STAGED IS REPORTED ONLY NOW - after the post-finalize write - so install.py does not stop the
+        # VM before we have written into the finalized volume.
+        report "STAGED"
         break
     fi
     if [ -e "$BOOTSTRAP_FAILED" ]; then
