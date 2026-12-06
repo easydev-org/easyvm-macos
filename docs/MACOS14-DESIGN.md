@@ -607,3 +607,29 @@ firmlink 到 Data 卷）。两种实现：
   然后再 publish。需要解决「第二次启动时 OpenCore 会优先选已装盘」——用 recovery 自带 EFI 独立启动。
 
 下一步按 B 实现（可在 install.py 里控制），或先验证 A 的守护进程为何不跑（同样卡在写不到 Data 卷）。
+
+## 2026-12-06 状态总结（本轮验证到的确凿结论）
+
+### 已验证 ✅
+1. **安装全流程到 STAGED**：多次 `walkthrough install.py: PASSED`（~550-820s，29 GiB 复制完成）。
+   dockur 的 `skipsetup.pkg` 经 `installer -pkg` 能装（SKIPSETUP-OK）。
+2. **装好的盘能启动到 macOS GUI**：smoke 帧实测到「Select Your Country or Region」设置助手
+   (mean 229.6)；另一些 run 卡在 Apple logo+进度条（AMD 启动不稳定，复现过两种）。
+3. **smoke 基础设施工作正常**：拉盘→启动→等 agent→失败时留下 page-boot-NN.png 证据。
+4. ghactrl route C (v0.0.8) 作调试通道，`--installpackage` 接受 dockur 的 flat pkg。
+
+### 未打通 ❌（唯一的缺口）
+**首启自动化**：进不了桌面、agent 不运行。根因链（都实测）：
+- SIGUSR1 时刻 **没有 Data 卷**（DV-NONE），startosinstall 之后才建卷组 → USR1 写的一切被覆盖。
+- `installer -pkg`/`--installpackage skipsetup.pkg` 都没让设置助手消失（`.AppleSetupDone` 不生效）。
+- 自建 bundle-dir pkg 经 `--installpackage` 被 startosinstall **拒绝（exit 13 abort）**。
+- 首启 LaunchDaemon（org.easyvm.firstboot，带 beacon）跑到 TARGET_VOL，但**没有 beacon 回报** →
+  守护进程没运行（或写到的卷被重建）。
+
+### 结论
+`--installpackage` 只接受 **flat xar** pkg（bundle-dir 被拒）。要把首启守护进程送进最终系统，
+必须造一个 **flat xar** 的 firstboot pkg（含 LaunchDaemon+agent+admin.pkg），走 `--installpackage`。
+Linux 无 xar 二进制 → 需用 Python 手写 xar（可行，已验证能生成 xar 头，但需验证 installer 接受）。
+
+或另一条路：接受设置助手，用**程序化 UI**（vm.click/type 在 country 页点 Continue + 建账号）
+走完首启——但这违背「无 GUI 点击」原则。
