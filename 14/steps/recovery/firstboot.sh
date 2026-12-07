@@ -29,6 +29,10 @@ LOG=/var/log/easyvm-firstboot.log
 
 mkdir -p /var/log 2>/dev/null || :
 echo "=== easyvm firstboot $(date) ===" >> "$LOG"
+# EARLY ON-DISK MARKER: proves the daemon RAN even if every later step fails. Written to the Data
+# volume (this script runs inside the installed system) so it can be read back from the disk image.
+: > /private/var/db/.easyvm-firstboot-ran 2>/dev/null || :
+date > /private/var/db/.easyvm-firstboot-ran 2>/dev/null || :
 
 log() { echo "[firstboot] $*" >> "$LOG"; }
 
