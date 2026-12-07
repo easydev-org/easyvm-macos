@@ -231,6 +231,48 @@ def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
     ]
 
 
+def make_picker_boot(src_boot: pathlib.Path, dst_boot: pathlib.Path) -> None:
+    """Copy `src_boot` and enable OpenCore's Builtin picker so Phase C can CHOOSE the Recovery USB.
+
+    PROVEN: after apply the installed macOS is the first bootable entry, so OpenCore auto-boots it
+    instead of the Recovery USB, and Phase C never runs. The fix is to show the picker and click
+    `macOS Base System`. MEASURED: the stock config uses `PickerMode=External` (OpenCanopy), which
+    draws NOTHING under virtio-vga (blank picker); `PickerMode=Builtin` renders the two volume icons
+    (macOS Base System / Macintosh HD) and works. This rewrites that one plist field, plus
+    ShowPicker=true, HideAuxiliary=false, Timeout=120, using mtools exactly as the smoke eval does.
+
+    A copy is made so Phase A still boots the pristine image (only one entry, no picker delay).
+    """
+    import subprocess
+    EFI_START = 2048            # boot.img partition 1 starts at sector 2048 (1 MiB)
+    EFI_SECTORS = 522207        # measured with `fdisk -l boot.img`
+    import plistlib, re
+    shutil.copyfile(src_boot, dst_boot)
+    tmp_efi = dst_boot.with_suffix(".efi")
+    with open(dst_boot, "rb") as f:
+        f.seek(EFI_START * 512)
+        data = f.read(EFI_SECTORS * 512)
+    tmp_efi.write_bytes(data)
+    cfg = subprocess.run(["mtype", "-i", str(tmp_efi), "::/EFI/OC/config.plist"],
+                         capture_output=True, check=True).stdout
+    doc = plistlib.loads(cfg)
+    b = doc["Misc"]["Boot"]
+    b["PickerMode"] = "Builtin"
+    b["ShowPicker"] = True
+    b["HideAuxiliary"] = False
+    b["Timeout"] = 120
+    new_cfg = plistlib.dumps(doc)
+    out_cfg = dst_boot.with_suffix(".plist")
+    out_cfg.write_bytes(new_cfg)
+    subprocess.run(["mcopy", "-o", "-i", str(tmp_efi), str(out_cfg), "::/EFI/OC/config.plist"],
+                   check=True)
+    with open(dst_boot, "r+b") as f:
+        f.seek(EFI_START * 512)
+        f.write(tmp_efi.read_bytes())
+    for p in (tmp_efi, out_cfg):
+        p.unlink(missing_ok=True)
+
+
 async def wait_apply_and_settle(disk, step) -> int:
     """Phase B: wait until Apple's installer has APPLIED the OS on the prepared disk.
 
@@ -581,17 +623,57 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # booted system's /private/var and /Library firmlink to) and writes .AppleSetupDone + the
     # firstboot LaunchDaemon + support files at their REAL paths, then syncs. That is the payload the
     # booted system actually reads - which is what makes Setup Assistant skip and the daemon run.
-    log_step("PHASE C: boot Recovery to finalize the live Data volume")
+    #
+    # THE PICKER IS REQUIRED HERE: after apply the installed macOS is the first bootable entry, so the
+    # stock OpenCore auto-boots it and this pass never runs (MEASURED). We build a picker-enabled copy
+    # of boot.img, boot it, and select `macOS Base System`. The stock config's PickerMode=External
+    # renders nothing under virtio-vga; make_picker_boot switches it to Builtin.
+    log_step("PHASE C: boot Recovery (picker) to finalize the live Data volume")
+    boot_fin = work / "boot-finalize.img"
+    await asyncio.to_thread(make_picker_boot, boot, boot_fin)
     (share / "FINALIZE").write_text("1\n")
     async with budget(BOOT_BUDGET, "boot Recovery for finalize") as step:
         await vm.launch(disk=str(disk),
-                        args=install_args(str(disk), str(recovery), str(boot),
+                        args=install_args(str(disk), str(recovery), str(boot_fin),
                                           str(rom), str(variables), ninep_dir),
                         overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
-    for _ in range(6):
-        await vm.key("ret")
-        await asyncio.sleep(5)
+    # WAIT FOR THE PICKER, THEN CLICK `macOS Base System` (the Recovery USB).
+    #
+    # MEASURED picker geometry on this 1920x1080 frame: the two icons sit at ~y=543; the Recovery
+    # (macOS Base System) icon is the LEFT one at ~x=885, Macintosh HD the right at ~x=1037. The
+    # picker frame is dark (mean 1..45) vs the Setup Assistant (~230) or a black screen (~0.5). We
+    # poll until the picker is drawn, click the Base System icon, then Return to boot it.
+    import numpy as np
+    from PIL import Image
+    import io
+    picked = False
+    deadline = asyncio.get_event_loop().time() + 180
+    while asyncio.get_event_loop().time() < deadline:
+        try:
+            fr = await vm.screenshot()
+            arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
+            mean = float(arr.mean())
+            h, w = arr.shape
+            if w >= 1900 and 1.0 < mean < 45.0:
+                (work / "picker-finalize.png").write_bytes(fr.png)
+                scale_x = w / 1920.0
+                scale_y = h / 1080.0
+                await vm.click(int(885 * scale_x), int(543 * scale_y))
+                await asyncio.sleep(2)
+                await vm.key("ret")
+                picked = True
+                log_step("selected macOS Base System in the boot picker")
+                break
+        except Exception:  # noqa: BLE001 - a missing frame just means "not yet"
+            pass
+        await asyncio.sleep(3)
+    if not picked:
+        # The picker never appeared (some boots auto-pick). Fall back to Returns and let the same
+        # wait_for_marker below tell us whether Recovery actually booted.
+        for _ in range(6):
+            await vm.key("ret")
+            await asyncio.sleep(5)
     async with budget(FINALIZE_BUDGET, "the finalize pass to write the Data volume") as step:
         await wait_for_marker(share, step, "FINALIZED")
     log_step("PHASE C done: the live Data volume carries the first-boot payload")
