@@ -82,14 +82,19 @@ fi
 # waiting for the directory-service database to appear. This is dockur/macos's exact split.
 USER_DIR="/private/var/db/dslocal/nodes/Default/users"
 ADMIN_GROUP="/private/var/db/dslocal/nodes/Default/groups/admin.plist"
-log "waiting for the local user database"
+log "waiting for the local user database (agent starts regardless)"
 n=0
 while [ ! -d "$USER_DIR" ] || [ ! -f "$ADMIN_GROUP" ]; do
     n=$((n + 1))
-    [ "$n" -ge 300 ] && { log "user database never appeared; leaving daemon for next boot"; exit 1; }
+    if [ "$n" -ge 150 ]; then
+        # DO NOT exit: the AGENT does not need a user account. A missing user DB must never keep the
+        # agent from starting - that was the old failure (exit 1 here = login screen with no agent).
+        log "user database did not appear in time; installing the agent and skipping the account"
+        break
+    fi
     sleep 2
 done
-if [ -f "$BASE/admin.pkg" ]; then
+if [ -d "$USER_DIR" ] && [ -f "$ADMIN_GROUP" ] && [ -f "$BASE/admin.pkg" ]; then
     log "installing admin.pkg"
     if /usr/sbin/installer -pkg "$BASE/admin.pkg" -target / -verboseR >>"$LOG" 2>&1; then
         log "admin.pkg installed"
@@ -101,6 +106,13 @@ else
 fi
 
 # THE AGENT, staged into the target by launch.sh (self-contained - no HTTP share dependency).
+#
+# /usr/local/bin DOES NOT EXIST ON A FRESH macOS. MEASURED from the booted disk: the daemon RAN
+# (.easyvm-firstboot-ran + /var/log/easyvm-firstboot.log both exist) but the agent never appeared.
+# `mv $AGENT.new /usr/local/bin/easyvm-agent` fails with "No such file or directory" when the
+# directory is missing, and the old code then `exit 1`ed - so the agent was never installed and never
+# dialed in. Create the directory first; this is the difference between an agent and a login screen.
+/bin/mkdir -p /usr/local/bin 2>/dev/null || :
 log "installing the agent from $BASE"
 if [ -f "$BASE/easyvm-agent-macos-amd64" ]; then
     cp "$BASE/easyvm-agent-macos-amd64" "$AGENT.new" || { log "agent copy failed"; exit 1; }
@@ -144,8 +156,27 @@ chown 0:0 "$AGENT_PLIST"
 chmod 644 "$AGENT_PLIST"
 log "agent LaunchDaemon written"
 
-launchctl bootstrap system "$AGENT_PLIST" 2>> "$LOG" || launchctl load -w "$AGENT_PLIST" 2>> "$LOG" || :
-log "agent bootstrapped"
+# START THE AGENT - THREE WAYS, so one failure does not mean "no agent" ==================
+#
+# 1) launchctl bootstrap (system domain) is the clean way; it can fail VERY early in first boot while
+#    the system domain is still coming up, hence the retries.
+# 2) launchctl load -w is the legacy spelling, still accepted.
+# 3) A direct `nohup … &` as root - NOT tied to login and NOT tied to launchd - guarantees the agent
+#    process exists even if both launchctl calls fail. The agent's own reconnect loop keeps dialing.
+# MEASURED need: the daemon ran but no agent appeared; the missing piece was the spawn, so we make the
+# spawn impossible to miss.
+n=0
+while [ "$n" -lt 10 ]; do
+    if launchctl bootstrap system "$AGENT_PLIST" 2>>"$LOG"; then log "agent bootstrapped (system)"; break; fi
+    if launchctl load -w "$AGENT_PLIST" 2>>"$LOG"; then log "agent loaded (-w)"; break; fi
+    n=$((n + 1)); sleep 2
+done
+# Direct fallback (idempotent with KeepAlive: two instances is harmless, the daemon accepts one dial).
+if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
+    log "launchctl did not start the agent; launching it directly"
+    /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
+fi
+log "agent start attempted"
 
 # report success to the share FIRST, then remove ourselves so a failure keeps the daemon for a retry
 curl -fsS --max-time 5 -X POST --data-binary "AGENT_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
