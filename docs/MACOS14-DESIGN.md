@@ -898,3 +898,21 @@ diag workflow 跑通完整 3 段（无 ghactrl，log-stream 到 check-run）：
 在 virtio-vga 下不渲染，之前空白）。
 
 下一步：smoke `macos14diag` 验证 agent /healthz + /exec。
+
+## 2026-12-07 smoke 实测：已装盘进「登录界面」，Setup Assistant 被跳过（重大进展）
+
+smoke `macos14diag` 的所有帧 mean=176.4，放大是 **macOS 登录界面**（Sunday 6 December / Name / Enter
+Password），**不是 Setup Assistant** → Phase C 写进 live Data 卷的 `.AppleSetupDone` 生效了！
+
+libfsapfs 直读发布盘（partial 提取，Data 卷 vol1）确认都在 **live 路径**：
+- `private/var/db/.AppleSetupDone` EXISTS（0644 root:0）✓
+- `Library/LaunchDaemons/org.easyvm.firstboot.plist` EXISTS（0644 root:0）✓
+- `Library/Application Support/easyvm/{firstboot.sh(0755),admin.pkg,skipsetup.pkg,agent}` EXISTS ✓
+- 但 `private/var/log/easyvm-firstboot.log` **MISSING**，dslocal 里**没有 admin 用户** →
+  **首启 LaunchDaemon 根本没跑**（不是跑到一半失败，是一行日志都没有）。
+
+### 结论
+3 段式修复 + `.AppleSetupDone` 已验证正确（Setup Assistant 跳过、到登录界面）。剩下唯一问题：
+**我们写的 `/Library/LaunchDaemons/org.easyvm.firstboot.plist` 没被 launchd 加载**。dockur 用同一机制却
+成功，差在细节。正在读整盘 `/var/log` 与 launchd 状态定位；同时已修 firstboot.sh 把 HTTP share 改为
+可选（原来 share 不通会 exit 1 装不上 agent）。
