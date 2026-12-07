@@ -259,7 +259,7 @@ async def wait_apply_and_settle(disk, step) -> int:
         await asyncio.sleep(30)
 
 
-def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
+async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     """Write the account and the payloads into a LOCAL directory that qemu exports as 9p.
 
     Recovery reads these with `cp` from the 9p mount `/Volumes/installstate`, not over HTTP: the
