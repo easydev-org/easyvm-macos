@@ -639,7 +639,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             await asyncio.sleep(5)
         applied = await wait_apply_and_settle(disk, step=None)
         log_step("PHASE B attempt %d" % (attempt + 1), "disk %d MiB after apply" % applied)
-        await vm.stop()
+        # tolerate an already-stopped machine (the apply may have powered it off itself)
+        try:
+            await vm.stop()
+        except Exception:  # noqa: BLE001 - "nothing is running" is fine here
+            pass
         # THE APPLY IS INTERMITTENT. A good apply grows the disk ~29000 -> ~30113 MiB. A stuck apply
         # leaves it at the prepare size (~27741). MEASURED: run 47853997986's apply stuck at 27741 for
         # the whole 60-min budget, so Phase C then had no Data volume to write. If the disk did not
@@ -648,7 +652,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             break
         log_step("PHASE B: apply did not commit (disk %d MiB); retrying" % applied)
     log_step("PHASE B done", "disk %d MiB after apply" % applied)
-    await vm.stop()
+    # NOTE: the loop already called vm.stop() after the successful attempt. Do NOT stop again here -
+    # a second `stop` on an already-stopped machine raises EasyVMError("nothing is running"), which is
+    # exactly what killed run 47873046074 AFTER its apply succeeded (disk 30130 MiB).
 
     # = PHASE C - FINALIZE: WRITE THE PAYLOAD INTO THE LIVE DATA VOLUME =================
     #
@@ -722,7 +728,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     async with budget(FINALIZE_BUDGET, "the finalize pass to write the Data volume") as step:
         await wait_for_marker(share, step, "FINALIZED")
     log_step("PHASE C done: the live Data volume carries the first-boot payload")
-    await vm.stop()
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001 - already stopped is fine
+        pass
 
     # = PHASE D - BOOT THE INSTALLED DISK AND PROVE THE AGENT RUNS ======================
     #
@@ -764,7 +773,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("PHASE D guest firstboot log", tail if tail else "(empty)")
         else:
             log_step("PHASE D guest firstboot log", "no dbg-d.log on the host")
-    await vm.stop()
+    try:
+        await vm.stop()
+    except Exception:  # noqa: BLE001 - already stopped is fine
+        pass
 
     disk = await asyncio.to_thread(walk.publish_ready, disk, out)
 
