@@ -6,13 +6,10 @@
     <string>org.easyvm.firstboot</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/bin/sh</string>
         <string>/Library/Application Support/easyvm/firstboot.sh</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
-    <key>StandardOutPath</key>
-    <string>/var/log/easyvm-firstboot.log</string>
-    <key>StandardErrorPath</key>
-    <string>/var/log/easyvm-firstboot.log</string>
 </dict>
 </plist>
