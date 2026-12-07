@@ -36,6 +36,13 @@ date > /private/var/db/.easyvm-firstboot-ran 2>/dev/null || :
 
 log() { echo "[firstboot] $*" >> "$LOG"; }
 
+# ALSO ECHO TO THE FILE-BACKED SERIAL, so Phase D (which launches this installed system with a
+# `-chardev file,...,path=dbg-d.log` serial) can read the log from the host even when the agent never
+# dials in. The device name varies (/dev/cu.serial1, /dev/tty.serial1...); pick the first that exists.
+SER=""
+for c in /dev/cu.serial* /dev/tty.serial*; do [ -e "$c" ] && { SER="$c"; break; }; done
+slog() { local m="[firstboot] $*"; echo "$m" >> "$LOG"; [ -n "$SER" ] && echo "$m" > "$SER" 2>/dev/null || :; }
+
 # BEACON FIRST, so a boot PROVES this daemon ran even if everything after it fails. The share is the
 # daemon's HTTP /shared/ (the only channel reachable from the installed system); a POST of a marker
 # file is a 200 the host can read back. This also tells us the timing the daemon starts at.
@@ -82,7 +89,7 @@ fi
 # waiting for the directory-service database to appear. This is dockur/macos's exact split.
 USER_DIR="/private/var/db/dslocal/nodes/Default/users"
 ADMIN_GROUP="/private/var/db/dslocal/nodes/Default/groups/admin.plist"
-log "waiting for the local user database (agent starts regardless)"
+slog "waiting for the local user database (agent starts regardless)"
 n=0
 while [ ! -d "$USER_DIR" ] || [ ! -f "$ADMIN_GROUP" ]; do
     n=$((n + 1))
@@ -113,17 +120,17 @@ fi
 # directory is missing, and the old code then `exit 1`ed - so the agent was never installed and never
 # dialed in. Create the directory first; this is the difference between an agent and a login screen.
 /bin/mkdir -p /usr/local/bin 2>/dev/null || :
-log "installing the agent from $BASE"
+slog "installing the agent from $BASE"
 if [ -f "$BASE/easyvm-agent-macos-amd64" ]; then
-    cp "$BASE/easyvm-agent-macos-amd64" "$AGENT.new" || { log "agent copy failed"; exit 1; }
+    cp "$BASE/easyvm-agent-macos-amd64" "$AGENT.new" || { slog "agent copy failed"; exit 1; }
 else
     # fall back to the HTTP share, for a disk whose target staging predated this change
     curl -fsS --max-time 60 "$SHARE/easyvm-agent-macos-amd64" -o "$AGENT.new" || {
-        log "agent not staged and HTTP download failed"; exit 1; }
+        slog "agent not staged and HTTP download failed"; exit 1; }
 fi
 chmod 755 "$AGENT.new"
-mv "$AGENT.new" "$AGENT" || { log "cannot place the agent"; exit 1; }
-log "agent installed at $AGENT"
+mv "$AGENT.new" "$AGENT" || { slog "cannot place the agent"; exit 1; }
+slog "agent installed at $AGENT"
 
 # THE AGENT'S OWN LAUNCHDAEMON - AND IT DIALS OUT, IT DOES NOT LISTEN ==================
 #
@@ -154,7 +161,7 @@ cat > "$AGENT_PLIST" <<PLIST
 PLIST
 chown 0:0 "$AGENT_PLIST"
 chmod 644 "$AGENT_PLIST"
-log "agent LaunchDaemon written"
+slog "agent LaunchDaemon written"
 
 # START THE AGENT - THREE WAYS, so one failure does not mean "no agent" ==================
 #
@@ -167,20 +174,20 @@ log "agent LaunchDaemon written"
 # spawn impossible to miss.
 n=0
 while [ "$n" -lt 10 ]; do
-    if launchctl bootstrap system "$AGENT_PLIST" 2>>"$LOG"; then log "agent bootstrapped (system)"; break; fi
-    if launchctl load -w "$AGENT_PLIST" 2>>"$LOG"; then log "agent loaded (-w)"; break; fi
+    if launchctl bootstrap system "$AGENT_PLIST" 2>>"$LOG"; then slog "agent bootstrapped (system)"; break; fi
+    if launchctl load -w "$AGENT_PLIST" 2>>"$LOG"; then slog "agent loaded (-w)"; break; fi
     n=$((n + 1)); sleep 2
 done
 # Direct fallback (idempotent with KeepAlive: two instances is harmless, the daemon accepts one dial).
 if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
-    log "launchctl did not start the agent; launching it directly"
+    slog "launchctl did not start the agent; launching it directly"
     /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
 fi
-log "agent start attempted"
+slog "agent start attempted"
 
 # report success to the share FIRST, then remove ourselves so a failure keeps the daemon for a retry
 curl -fsS --max-time 5 -X POST --data-binary "AGENT_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
-log "done; removing the first-boot daemon"
+slog "done; removing the first-boot daemon"
 launchctl bootout system "$DAEMON" 2>> "$LOG" || :
 rm -f "$DAEMON"
 rm -rf "$BASE"

@@ -228,6 +228,12 @@ def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
         "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
         "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
         "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+        # A FILE-BACKED SERIAL so Phase D can READ the guest's first-boot log after XNU: firstboot.sh
+        # also echoes its steps to /dev/cu.serial* (see firstboot.sh), and those land in dbg-d.log on
+        # the host no matter when the guest writes. Without this, a failed agent is a login screen with
+        # no reason; with it, the log says exactly which step failed.
+        "-chardev", "file,id=dbg,path=dbg-d.log",
+        "-device", "isa-serial,chardev=dbg",
     ]
 
 
@@ -729,6 +735,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 log_step("PHASE D: /exec ran but marker missing", out[:200])
         except Exception as e:  # noqa: BLE001
             log_step("PHASE D: /exec failed", str(e)[:160])
+    else:
+        # READ THE GUEST'S FIRST-BOOT LOG off the file-backed serial (dbg-d.log) so a failed agent is
+        # a REASON, not just a login screen. firstboot.sh echoes its steps to the serial device.
+        dbgd = work / "dbg-d.log"
+        if dbgd.exists():
+            txt = dbgd.read_text(errors="replace").strip()
+            tail = txt[-1200:].replace("\n", " | ")
+            log_step("PHASE D guest firstboot log", tail if tail else "(empty)")
+        else:
+            log_step("PHASE D guest firstboot log", "no dbg-d.log on the host")
     await vm.stop()
 
     disk = await asyncio.to_thread(walk.publish_ready, disk, out)
