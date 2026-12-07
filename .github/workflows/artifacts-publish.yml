@@ -520,7 +520,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/agent"
           # THE VERSION IS PINNED, not `latest`: a replaced binary under a mutable tag is a guest
           # that installs something other than what this workflow reviewed. Bump it deliberately.
-          gh release download v0.1.0 --repo easydev-org/easyvm-agent \
+          #
+          # v0.0.9, NOT v0.1.0: MEASURED (strings on the two binaries) v0.1.0's darwin-amd64 is the
+          # OLD listen-only agent (AGENT_PORT, an HTTP :47590 server, NO -connect). The daemon and the
+          # agent source moved to a REVERSE-ONLY design - `-connect host:port` dials the daemon's
+          # bridge listener; commit 35bc189 removed every listen mode. v0.0.9 (2026-12-04) is that
+          # reverse build (strings: AGENT_CONNECT, "host:port to DIAL OUT", "only the reverse
+          # channel"). Shipping v0.1.0 made the firstboot daemon run `easyvm-agent -connect ...`
+          # against a binary that has no -connect, so the agent exited at once and never dialed in -
+          # exactly the "daemon ran, agent never connected" failure. The version LOOKS newer but is
+          # dated EARLIER (v0.1.0 = 12-03, v0.0.9 = 12-04); trust the commit dates, not semver order.
+          gh release download v0.0.9 --repo easydev-org/easyvm-agent \
             --pattern 'easyvm-agent-darwin-amd64' -O "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
           chmod +x "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
           file "$RUNNER_TEMP/agent/easyvm-agent-macos-amd64"
