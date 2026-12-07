@@ -46,14 +46,15 @@ mkdir -p /private/var/db 2>/dev/null || :
 : > /private/var/db/.AppleSetupDone 2>/dev/null && log "wrote .AppleSetupDone at first boot" || :
 chmod 0644 /private/var/db/.AppleSetupDone 2>/dev/null || :
 
-# the share may not be up at the first instant of the first boot either
-log "waiting for the share"
-n=0
-until curl -fsS --max-time 4 -o /dev/null "$SHARE/m14.log"; do
-    n=$((n + 1))
-    [ "$n" -ge 60 ] && { log "share never answered; leaving daemon for next boot"; exit 1; }
-    sleep 5
-done
+# the share may not be up at the first instant of the first boot either. IT IS NOW OPTIONAL: every
+# file this daemon needs is staged LOCALLY into /Library/Application Support/easyvm by the Recovery
+# FINALIZE pass, so a missing share must NEVER stop the agent from starting. (Previously this
+# `exit 1`d before installing the agent whenever http://172.30.0.1:8080 was slow/unreachable at first
+# boot - which is exactly why the agent never connected even though the payload was on disk.)
+log "checking the share (optional)"
+if ! curl -fsS --max-time 6 -o /dev/null "$SHARE/m14.log" 2>/dev/null; then
+    log "share not reachable yet; continuing with LOCAL staged files only"
+fi
 
 # = INSTALL skipsetup.pkg AT FIRST BOOT, WHERE SystemVersion.plist EXISTS ================
 #
