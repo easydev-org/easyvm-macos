@@ -854,3 +854,31 @@ Apple 在 reboot 后「apply」阶段把单卷转成 System+Data 卷组，**把�
 这正是 dockur 与我们的**结构性差别**待解之处：dockur 也在 USR1 写 target 却成功——下一步核对
 dockur 是否走 in-place（不搬 Previous Content）或首启有迁移机制。当前已把 `macos14.raw`
 （apply 后）留在 console，可继续用 `apfsls` 逐路径核对「首启是否把 Previous Content 迁回」。
+
+## 2026-12-07 突破：安装分两段 + apply 把预写内容搬进 /Previous Content
+
+### 铁证（libfsapfs 直接读盘，无需挂载）
+自写 `apfsls`/`apfsfind2`（libfsapfs 20240429，`container_open`+`get_sub_file_entry_by_utf8_name`
+逐级走，没有 FUSE）读 **apply 之后** 的已装盘：
+- 6 卷：`Macintosh HD - Data`、`Preboot`、`Recovery`、`Macintosh HD`（System，带
+  `com.apple.os.update-*` 快照）、`Update`、`VM`。
+- 我们 USR1 写进目标卷的全部东西，**整整齐齐在 `/Previous Content/` 下**：
+  `/Previous Content/private/var/db/.AppleSetupDone`、
+  `/Previous Content/Library/LaunchDaemons/org.easyvm.firstboot.plist`、
+  `/Previous Content/Library/Application Support/easyvm/*`。
+- live 路径 `/private/var/db/.AppleSetupDone` = **MISSING**；live `/Library/LaunchDaemons/` 空。
+
+### 关键事实
+1. install.py 在 `STAGED`（prepare 完成）就停 VM，但那时盘**只有 `macOS Install Data`**，
+   系统没装。真正 apply 在**下一次开机**。
+2. `sync` 修复有效：payload 确实落盘了（不再因硬停丢页），但**时机错**——apply 会把预写内容
+   搬进 `/Previous Content/`，然后装全新系统。dockur 也在 USR1 写却成功，差别只在写入时机。
+3. 修法（3 段式）：A=prepare→STAGED；B=开机让 installer apply（盘 29→31.5G，settle ~30100MiB）；
+   C=再进 Recovery 挂 live `Macintosh HD - Data`，把 payload 写到**真路径**再 sync。
+
+### 当前唯一卡点
+C 段再开机时 **OpenCore 默认直接启动已装 macOS，不进 Recovery**。正在验证：
+- 改 boot.img 的 OpenCore config（`ShowPicker=true/Timeout/HideAuxiliary=false`）→ picker 能出但
+  空白且 5-10s 自动进 macOS（不可靠）；
+- 或 **不走 OpenCore，直接 OVMF 从 recovery USB 启动**（bootindex=0），已装盘 bootindex=1 不抢。
+  `probe-nooc.py` 正在验证这条。
