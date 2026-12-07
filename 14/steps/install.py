@@ -450,6 +450,15 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if not disk.exists():
         await asyncio.to_thread(walk.create_disk, disk, DISK_GB)
 
+    # KEEP A PRISTINE COPY OF THE NVRAM STORE. After Phase B applies the OS, macOS BLESSES itself in
+    # `macos.vars`, and firmware/OpenCore then jumps straight to the installed macOS, bypassing the
+    # picker - which is exactly why Phase C never reached Recovery in CI (MEASURED: m14 stayed stale).
+    # Restoring the pristine store before Phase C clears that blessed entry so the picker shows both
+    # entries and we can select `macOS Base System`. The copy is taken once, before Phase A touches it.
+    variables_pristine = work / "macos.vars.pristine"
+    if not variables_pristine.exists():
+        await asyncio.to_thread(shutil.copyfile, variables, variables_pristine)
+
     out = work / os.environ.get("out", "macos14.raw")
 
     # = DIAGNOSTIC: BOOT THE PRISTINE APPLE IMAGE AND REPORT WHAT THE SCREEN SHOWS ======
@@ -631,6 +640,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("PHASE C: boot Recovery (picker) to finalize the live Data volume")
     boot_fin = work / "boot-finalize.img"
     await asyncio.to_thread(make_picker_boot, boot, boot_fin)
+    # RESTORE THE PRISTINE NVRAM so the OS's self-bless from Phase B cannot bypass the picker.
+    await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
     (share / "FINALIZE").write_text("1\n")
     async with budget(BOOT_BUDGET, "boot Recovery for finalize") as step:
         await vm.launch(disk=str(disk),
@@ -648,14 +659,21 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     from PIL import Image
     import io
     picked = False
-    deadline = asyncio.get_event_loop().time() + 180
+    deadline = asyncio.get_event_loop().time() + 300
+    shots = 0
     while asyncio.get_event_loop().time() < deadline:
         try:
             fr = await vm.screenshot()
             arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
             mean = float(arr.mean())
             h, w = arr.shape
-            if w >= 1900 and 1.0 < mean < 45.0:
+            shots += 1
+            # LOG EVERY FEW FRAMES so the CI log shows what the screen actually is (diagnosable).
+            if shots <= 3 or shots % 5 == 0:
+                log_step("finalize picker poll", "%dx%d mean %.1f" % (w, h, mean))
+            # The picker frame: dark (mean 1..60), full resolution. macOS desktop/Setup is ~230,
+            # a black pre-draw screen is ~0.3. Accept a wide range and require w>=1200.
+            if w >= 1200 and 1.0 < mean < 60.0:
                 (work / "picker-finalize.png").write_bytes(fr.png)
                 scale_x = w / 1920.0
                 scale_y = h / 1080.0
@@ -663,14 +681,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await asyncio.sleep(2)
                 await vm.key("ret")
                 picked = True
-                log_step("selected macOS Base System in the boot picker")
+                log_step("selected macOS Base System in the boot picker",
+                         "%dx%d mean %.1f" % (w, h, mean))
                 break
-        except Exception:  # noqa: BLE001 - a missing frame just means "not yet"
-            pass
+        except Exception as e:  # noqa: BLE001 - a missing frame just means "not yet"
+            log_step("finalize picker poll", "no frame: %s" % str(e)[:60])
         await asyncio.sleep(3)
     if not picked:
         # The picker never appeared (some boots auto-pick). Fall back to Returns and let the same
         # wait_for_marker below tell us whether Recovery actually booted.
+        log_step("finalize: picker not detected, falling back to Return")
         for _ in range(6):
             await vm.key("ret")
             await asyncio.sleep(5)
