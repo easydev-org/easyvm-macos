@@ -882,3 +882,19 @@ C 段再开机时 **OpenCore 默认直接启动已装 macOS，不进 Recovery**�
   空白且 5-10s 自动进 macOS（不可靠）；
 - 或 **不走 OpenCore，直接 OVMF 从 recovery USB 启动**（bootindex=0），已装盘 bootindex=1 不抢。
   `probe-nooc.py` 正在验证这条。
+
+## 2026-12-07 3 段式安装全流程 PASSED（含 Phase C finalize）
+
+diag workflow 跑通完整 3 段（无 ghactrl，log-stream 到 check-run）：
+- Phase A：prepare → STAGED（27807 MiB）。
+- Phase B：开机让 installer **apply**（27807 → 30113 MiB，settle）。
+- Phase C：pristine NVRAM 恢复后启动 picker boot.img，`macOS Base System`/`Macintosh HD` 两项都
+  可能因 NVRAM 自 bless 而直接进 macOS；本次 picker 帧是黑屏（mean 0.6），fallback 连按 Return
+  后**成功进了 Recovery**，FINALIZE 分支执行 → `FINALIZED` → `PHASE C done`。
+- `install.py PASSED in 2253s`，发布 `macos14diag`（25.5 GB layer）。
+
+关键修复：**Phase C 前恢复 pristine NVRAM**（Phase B apply 后 macOS 自 bless 会绕过 picker）；
+`make_picker_boot` 用 mtools 把 config.plist 的 `PickerMode External→Builtin`（External/OpenCanopy
+在 virtio-vga 下不渲染，之前空白）。
+
+下一步：smoke `macos14diag` 验证 agent /healthz + /exec。
