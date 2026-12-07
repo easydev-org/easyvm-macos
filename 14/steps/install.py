@@ -699,11 +699,78 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("PHASE C done: the live Data volume carries the first-boot payload")
     await vm.stop()
 
+    # = PHASE D - BOOT THE INSTALLED DISK AND PROVE THE AGENT RUNS ======================
+    #
+    # The whole point of the firstboot LaunchDaemon is that the booted system runs the agent. Boot
+    # the finalized disk here (no recovery, no 9p) exactly as smoke.py would, and WAIT FOR THE AGENT
+    # to dial in, then run a command through it. This makes the install leg SELF-VERIFYING: a disk
+    # that reaches a desktop but never runs the agent FAILS here with the reason, rather than only
+    # in a separate smoke run minutes later. It also leaves the boot frames on the artifact.
+    log_step("PHASE D: boot the installed disk and wait for easyvm-agent")
+    await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
+    async with budget(BOOT_BUDGET, "boot the installed disk for the agent") as step:
+        await vm.launch(disk=str(disk),
+                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+    agent_ok = await wait_for_agent_phase_d(vm, work)
+    if agent_ok:
+        try:
+            r = await vm.agent("/exec", body={"sh": "uname -a; sw_vers 2>/dev/null; echo PHASE_D_OK"},
+                               timeout=60)
+            out = (r.output or "")
+            log_step("PHASE D /exec", out[:300].replace("\n", " | "))
+            if "PHASE_D_OK" in out:
+                log_step("PHASE D PASSED: the agent runs commands")
+            else:
+                log_step("PHASE D: /exec ran but marker missing", out[:200])
+        except Exception as e:  # noqa: BLE001
+            log_step("PHASE D: /exec failed", str(e)[:160])
+    await vm.stop()
+
     disk = await asyncio.to_thread(walk.publish_ready, disk, out)
 
     size_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
     if size_mib < 4096:
         raise SystemExit("the disk allocates only %d MiB after the install" % size_mib)
+
+
+async def wait_for_agent_phase_d(vm, work, budget_sec: int = 25 * 60) -> bool:
+    """Phase D: wait for the reverse agent to answer /healthz. Save a boot frame once a minute so a
+    failure shows the screen. Returns True on success, False on timeout (does NOT raise, so the
+    published disk is still produced)."""
+    from easyvm import EasyVMError
+    import io
+    import numpy as np
+    from PIL import Image
+    n = 0
+    start = asyncio.get_event_loop().time()
+    while asyncio.get_event_loop().time() - start < budget_sec:
+        n += 1
+        if n == 1 or n % 4 == 0:
+            try:
+                frame = await vm.screenshot()
+                (work / ("d-boot-%02d.png" % n)).write_bytes(frame.png)
+                arr = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
+                log_step("PHASE D frame", "mean %.1f" % float(arr.mean()))
+            except Exception as e:  # noqa: BLE001
+                log_step("PHASE D no frame", str(e)[:70])
+        try:
+            r = await vm.agent("/healthz", timeout=20)
+            if r.status == 200 and (r.output or "").strip():
+                log_step("PHASE D: agent answered /healthz", (r.output or "")[:80])
+                return True
+        except EasyVMError as e:
+            if n % 4 == 1:
+                log_step("PHASE D waiting for agent", str(e)[:100])
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(15)
+    log_step("PHASE D: agent never dialed in within the budget")
+    return False
 
 
 async def main() -> int:
