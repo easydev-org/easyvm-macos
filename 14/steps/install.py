@@ -288,14 +288,24 @@ async def wait_apply_and_settle(disk, step) -> int:
     The budget is APPLY_BUDGET. Nothing is swallowed: a disk that never passes prepare raises.
     """
     PREPARE_MIB = 29_500
+    STALL_MIB = 27_000            # at/above prepare size but below this = "stuck in prepare, not applying"
+    STALL_LIMIT = 12 * 60         # if allocation never passes STALL_MIB in this long, the apply is stuck
     stable = 0
     last = -1
     start = asyncio.get_event_loop().time()
+    stall_start = start
+    grew_past_prepare = False
     while True:
         mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
         if step is not None:
             step.note("apply: disk allocates %d MiB" % mib)
-        if mib >= PREPARE_MIB and mib == last:
+        if mib >= PREPARE_MIB:
+            grew_past_prepare = True
+        # Bail EARLY when the disk is sitting at the prepare size and not moving: that is a stuck
+        # apply (MEASURED: stuck at 27741 MiB for the whole budget), and the caller retries the boot.
+        if not grew_past_prepare and (asyncio.get_event_loop().time() - stall_start) > STALL_LIMIT:
+            return mib
+        if grew_past_prepare and mib == last:
             stable += 1
             if stable >= 8:
                 return mib
@@ -617,17 +627,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # until the disk stops growing and the system has been written (the Setup Assistant is on screen
     # but we do not need to reach it, only to let the apply commit). Then we power off.
     log_step("PHASE B: boot the prepared disk so Apple's installer applies the OS")
-    async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
-        await vm.launch(disk=str(disk),
-                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
-                        overlay=False, timeout_sec=BOOT_BUDGET)
-        step.note("qemu answered")
-    for _ in range(6):
-        await vm.key("ret")
-        await asyncio.sleep(5)
-    # Let the apply run: the disk grows ~29GB -> ~31.5GB as the system is written. Wait until it has
-    # stopped growing for a while AND has passed the prepared size, then give one more settle window.
-    applied = await wait_apply_and_settle(disk, step=None)
+    applied = 0
+    for attempt in range(3):
+        async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
+            await vm.launch(disk=str(disk),
+                            args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
+                            overlay=False, timeout_sec=BOOT_BUDGET)
+            step.note("qemu answered")
+        for _ in range(6):
+            await vm.key("ret")
+            await asyncio.sleep(5)
+        applied = await wait_apply_and_settle(disk, step=None)
+        log_step("PHASE B attempt %d" % (attempt + 1), "disk %d MiB after apply" % applied)
+        await vm.stop()
+        # THE APPLY IS INTERMITTENT. A good apply grows the disk ~29000 -> ~30113 MiB. A stuck apply
+        # leaves it at the prepare size (~27741). MEASURED: run 47853997986's apply stuck at 27741 for
+        # the whole 60-min budget, so Phase C then had no Data volume to write. If the disk did not
+        # pass ~29 GiB, REBOOT and try the apply again rather than burn the finalize on a prepped disk.
+        if applied >= 29_500:
+            break
+        log_step("PHASE B: apply did not commit (disk %d MiB); retrying" % applied)
     log_step("PHASE B done", "disk %d MiB after apply" % applied)
     await vm.stop()
 
