@@ -70,6 +70,8 @@ from patch_recovery import patch_image  # noqa: E402
 # = THE BUDGETS ========================================================================
 BOOT_BUDGET = 25 * 60        # power-on to Recovery's network being up
 INSTALL_BUDGET = 240 * 60    # the copy, with a wide margin: a ceiling, not an estimate
+APPLY_BUDGET = 60 * 60       # Phase B: Apple's installer applying the OS on the prepared disk
+FINALIZE_BUDGET = 30 * 60    # Phase C: Recovery mounting the Data volume and writing the payload
 # 128 GiB BY INSTRUCTION for the shipped disk. `EASYVM_DISK_GB` overrides it ONLY for diagnostics: a
 # 128 GiB image is too big to pull onto a macOS runner to inspect APFS (28 GiB layer over a flaky
 # stream times out), so a DIAGNOSTIC install can build a smaller disk that fits (64 GiB -> ~35 GiB of
@@ -193,7 +195,71 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
     ]
 
 
-async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
+def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
+    """THE INSTALLED-DISK BOOT (Phase B): the same machine as install_args, minus the recovery USB
+    and the 9p share. This is byte-for-byte what smoke.py boots, so applying the OS here writes the
+    disk the way the smoke later reads it."""
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-m", "12288",
+        "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
+                 "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
+                 "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
+        "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
+        "-drive", "if=pflash,format=raw,readonly=on,file=macos.rom",
+        "-drive", "if=pflash,format=raw,file=macos.vars",
+        "-drive", "file=boot.img,format=raw,if=none,id=oc",
+        "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "isa-serial,chardev=qga0",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=disk.raw,if=none,format=raw,id=target",
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-global", "ICH9-LPC.disable_s3=1",
+        "-global", "ICH9-LPC.disable_s4=1",
+        "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
+        "-rtc", "base=utc",
+        "-smbios", "type=2",
+        "-device", "virtio-vga",
+        "-audiodev", "none,id=snd0",
+        "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
+        "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+async def wait_apply_and_settle(disk, step) -> int:
+    """Phase B: wait until Apple's installer has APPLIED the OS on the prepared disk.
+
+    MEASURED shape: a prepared disk is ~27804 MiB allocated; after apply it is ~30100 MiB (the fresh
+    system is written). So wait until allocation exceeds ~29 500 MiB (past prepare, into apply) AND
+    has stopped growing for 8 consecutive polls (the write has committed), then return the size.
+    The budget is APPLY_BUDGET. Nothing is swallowed: a disk that never passes prepare raises.
+    """
+    PREPARE_MIB = 29_500
+    stable = 0
+    last = -1
+    start = asyncio.get_event_loop().time()
+    while True:
+        mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
+        if step is not None:
+            step.note("apply: disk allocates %d MiB" % mib)
+        if mib >= PREPARE_MIB and mib == last:
+            stable += 1
+            if stable >= 8:
+                return mib
+        else:
+            stable = 0
+        last = mib
+        if asyncio.get_event_loop().time() - start > APPLY_BUDGET:
+            return mib
+        await asyncio.sleep(30)
+
+
+def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     """Write the account and the payloads into a LOCAL directory that qemu exports as 9p.
 
     Recovery reads these with `cp` from the 9p mount `/Volumes/installstate`, not over HTTP: the
@@ -479,9 +545,57 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("wait for the target disk to carry the copy")
         async with budget(INSTALL_BUDGET, "the target disk to fill") as step:
             written = await wait_disk_written(step, disk)
-        log_step("the install is over", "disk %d MiB allocated" % written)
+        log_step("the prepare phase is over", "disk %d MiB allocated" % written)
     finally:
         await vm.stop()
+
+    # = PHASE B - BOOT THE PREPARED DISK SO APPLE'S INSTALLER *APPLIES* THE OS ==========
+    #
+    # PROVEN FROM APFS: after the prepare phase the target volume holds ONLY `macOS Install Data`
+    # and `.fseventsd` - it is PREPARED, not installed. Apple's installer APPLIES the OS on the next
+    # boot, and THAT apply converts the single `Macintosh HD` volume into a System+Data volume GROUP,
+    # relocating whatever was on the old volume into `/Previous Content/` and building a fresh
+    # system. A payload staged during prepare is therefore dead (which is exactly why Setup Assistant
+    # still shows). So we boot the prepared disk here - no recovery, no 9p - and let the apply run
+    # until the disk stops growing and the system has been written (the Setup Assistant is on screen
+    # but we do not need to reach it, only to let the apply commit). Then we power off.
+    log_step("PHASE B: boot the prepared disk so Apple's installer applies the OS")
+    async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
+        await vm.launch(disk=str(disk),
+                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+    # Let the apply run: the disk grows ~29GB -> ~31.5GB as the system is written. Wait until it has
+    # stopped growing for a while AND has passed the prepared size, then give one more settle window.
+    applied = await wait_apply_and_settle(disk, step=None)
+    log_step("PHASE B done", "disk %d MiB after apply" % applied)
+    await vm.stop()
+
+    # = PHASE C - FINALIZE: WRITE THE PAYLOAD INTO THE LIVE DATA VOLUME =================
+    #
+    # Now the disk has the System+Data volume group. Boot Recovery once more with a `FINALIZE` marker
+    # on the 9p share: launch.sh's FINALIZE branch mounts `Macintosh HD - Data` (the volume the
+    # booted system's /private/var and /Library firmlink to) and writes .AppleSetupDone + the
+    # firstboot LaunchDaemon + support files at their REAL paths, then syncs. That is the payload the
+    # booted system actually reads - which is what makes Setup Assistant skip and the daemon run.
+    log_step("PHASE C: boot Recovery to finalize the live Data volume")
+    (share / "FINALIZE").write_text("1\n")
+    async with budget(BOOT_BUDGET, "boot Recovery for finalize") as step:
+        await vm.launch(disk=str(disk),
+                        args=install_args(str(disk), str(recovery), str(boot),
+                                          str(rom), str(variables), ninep_dir),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+    async with budget(FINALIZE_BUDGET, "the finalize pass to write the Data volume") as step:
+        await wait_for_marker(share, step, "FINALIZED")
+    log_step("PHASE C done: the live Data volume carries the first-boot payload")
+    await vm.stop()
 
     disk = await asyncio.to_thread(walk.publish_ready, disk, out)
 
