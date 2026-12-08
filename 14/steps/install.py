@@ -149,7 +149,11 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
         "-device", "usb-storage,bus=xhci.0,drive=rec",
-        "-drive", "file=disk.raw,if=none,format=raw,id=target",
+        # discard=unmap: THE GUEST'S DELETES MUST REACH THE HOST FILE. Phase D deletes the installer
+        # leftovers, the sleepimage and caches inside the guest, and without this those blocks stay
+        # ALLOCATED in the sparse raw - so the publish zstd compresses dead bytes. For a raw backend
+        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly.
+        "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
@@ -215,7 +219,11 @@ def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        "-drive", "file=disk.raw,if=none,format=raw,id=target",
+        # discard=unmap: THE GUEST'S DELETES MUST REACH THE HOST FILE. Phase D deletes the installer
+        # leftovers, the sleepimage and caches inside the guest, and without this those blocks stay
+        # ALLOCATED in the sparse raw - so the publish zstd compresses dead bytes. For a raw backend
+        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly.
+        "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
@@ -845,6 +853,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             log_step("PHASE D /exec", exec_out[:300].replace("\n", " | "))
             if "PHASE_D_OK" in exec_out:
                 log_step("PHASE D PASSED: the agent runs commands")
+                # = SHED THE INSTALL'S BALLAST BEFORE PUBLISHING ==========================
+                # A fresh install leaves the downloaded installer (~14 GiB) under /Applications, the
+                # sleepimage (one RAM image, 12 GiB) and caches on disk; none belong in a published
+                # base disk. They also make the publish zstd compress dead weight. Delete them HERE,
+                # while the agent is still connected, and (with discard=unmap on the drive) the host
+                # raw loses those blocks. MEASURED: the base published at 23.89 GiB with only a 0.18
+                # compression ratio - the tell of real-but-useless bytes rather than stale blocks.
+                try:
+                    rc = await vm.agent("/exec", body={"sh":
+                        "df -h / | tail -1; "
+                        "rm -rf /Applications/Install\\\\ macOS*.app 2>/dev/null || :; "
+                        "rm -rf '/Library/Updates' 2>/dev/null || :; "
+                        "rm -f /private/var/vm/sleepimage 2>/dev/null || :; "
+                        "rm -rf ~/Library/Caches/* /Library/Caches/* 2>/dev/null || :; "
+                        "rm -rf /private/tmp/* 2>/dev/null || :; "
+                        "sync; echo CLEANED; df -h / | tail -1"}, timeout=300)
+                    log_step("PHASE D cleanup (installer, sleepimage, caches)",
+                             (rc.output or "")[-220:].replace("\n", " | "))
+                except Exception as e:  # noqa: BLE001 - a cleanup that fails must not fail the leg
+                    log_step("PHASE D cleanup skipped", str(e)[:120])
             else:
                 log_step("PHASE D: /exec ran but marker missing", exec_out[:200])
         except Exception as e:  # noqa: BLE001
@@ -863,6 +891,18 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.stop()
     except Exception:  # noqa: BLE001 - already stopped is fine
         pass
+
+    # = RECLAIM THE HOST'S SPARSE BLOCKS BEFORE THE PUBLISH COMPRESSES IT =====================
+    # discard=unmap (above) lets the guest's deletes punch holes while it ran; this is the belt: after
+    # the VM is stopped nothing is writing the raw, so turn every all-zero extent into a hole. This
+    # is seconds on a sparse file and needs no second copy of the disk.
+    try:
+        import subprocess
+        subprocess.run(["fallocate", "--dig-holes", str(disk)], timeout=600, check=False)
+        du = subprocess.run(["du", "-B1", str(disk)], capture_output=True, text=True)
+        log_step("reclaimed sparse blocks on the host disk", du.stdout.strip())
+    except Exception as e:  # noqa: BLE001 - a sparsify that fails must not lose the disk
+        log_step("sparsify skipped", str(e)[:120])
 
     disk = await asyncio.to_thread(walk.publish_ready, disk, out)
 
