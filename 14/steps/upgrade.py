@@ -174,21 +174,30 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # whole thing runs detached writing /tmp/upgrade.log and a DONE marker; we poll.
     names = {"15": "Sequoia", "26": "Tahoe"}
     nm = names[target]
+    # RESOLVE THE EXACT VERSION FROM THE OFFERED LIST. `--fetch-full-installer --full-installer-version`
+    # needs a REAL version (MEASURED: the list offers 'macOS Sequoia 15.8.3' and 'macOS Tahoe 26.7.3',
+    # but passing the bare major '15'/'26' does not match). So parse `softwareupdate
+    # --list-full-installers` for the newest "Version: <target>." and fetch THAT exact version.
     upgrade_sh = (
         "rm -f /tmp/upgrade.done /tmp/upgrade.log; "
         "( "
-        "echo '== fetch-full-installer %s =='; "
-        "softwareupdate --fetch-full-installer --full-installer-version %s 2>&1; "
-        "APP=$(ls -d '/Applications/Install macOS %s.app' 2>/dev/null | head -1); "
+        "echo '== resolve %(nm)s version =='; "
+        "VER=$(softwareupdate --list-full-installers 2>/dev/null | "
+        "awk '/Version: %(tgt)s\\./{for(i=1;i<=NF;i++) if($i==\"Version:\") print $(i+1)}' | "
+        "sort -V | tail -1); "
+        "echo \"VER=$VER\"; "
+        "echo '== fetch-full-installer ' \"$VER\" ' =='; "
+        "softwareupdate --fetch-full-installer --full-installer-version \"$VER\" 2>&1; "
+        "APP=$(/usr/bin/find /Applications -maxdepth 1 -name 'Install macOS %(nm)s*.app' 2>/dev/null | head -1); "
         "echo \"APP=$APP\"; "
         "if [ -n \"$APP\" ]; then "
-        "'$APP/Contents/Resources/startosinstall' --nointeract --agreetolicense --rebootdelay 0 "
+        "\"$APP/Contents/Resources/startosinstall\" --nointeract --agreetolicense --rebootdelay 0 "
         "2>&1; "
         "fi; "
         "echo UPGRADE_SCRIPT_DONE "
         ") >>/tmp/upgrade.log 2>&1; "
         "touch /tmp/upgrade.done"
-    ) % (nm, target, nm)
+    ) % {"nm": nm, "tgt": target}
 
     log_step("start the %s upgrade in the guest (detached, logged to /tmp/upgrade.log)" % label)
     # DETACH WITHOUT nohup/setsid. The daemon runs the agent under launchd with NO controlling tty, so
@@ -209,13 +218,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     while asyncio.get_event_loop().time() - start < DOWNLOAD_BUDGET:
         tick += 1
         try:
-            _, st = await exec_sh(vm, "tail -3 /tmp/upgrade.log 2>/dev/null | tr '\\n' '|'; "
-                                      "echo; ls /tmp/upgrade.done 2>/dev/null && echo DONE; "
-                                      "pgrep -fl startosinstall | head -1", 40)
+            # Report ONLY the log tail and a clear done-token derived from the marker FILE (not from any
+            # process command line, which used to contain the sentinel string and broke the loop at
+            # once - MEASURED 'installer phase reached' one second after launch).
+            _, st = await exec_sh(vm, "{ tail -3 /tmp/upgrade.log 2>/dev/null | tr '\\n' '|'; echo; } ; "
+                                      "if [ -f /tmp/upgrade.done ]; then echo ZZDONEZZ; fi; "
+                                      "if pgrep -x startosinstall >/dev/null 2>&1; then echo ZZSINSTALLZZ; fi", 40)
             log_step("%s progress" % label, st[:200].replace("\n", " "))
-            if "startosinstall" in st and "pgrep" not in st[:5]:
-                pass
-            if "UPGRADE_SCRIPT_DONE" in st:
+            if "ZZDONEZZ" in st:
                 log_step("%s: upgrade script finished" % label)
                 break
         except Exception as e:  # noqa: BLE001
