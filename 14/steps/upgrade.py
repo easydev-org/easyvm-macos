@@ -191,11 +191,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     ) % (nm, target, nm)
 
     log_step("start the %s upgrade in the guest (detached, logged to /tmp/upgrade.log)" % label)
-    # FULLY DETACH the background job so the STARTING exec does not inherit the child's stdio (that made
-    # the exec wait for EOF and time out). macOS HAS NO `setsid` (MEASURED: "setsid: command not found"),
-    # so use `nohup … </dev/null >log 2>&1 &` which is the portable detach on Darwin.
-    detach = ("nohup /bin/sh -c %s </dev/null >>/tmp/upgrade.log 2>&1 & echo STARTED"
-              % shlex.quote(upgrade_sh))
+    # DETACH WITHOUT nohup/setsid. The daemon runs the agent under launchd with NO controlling tty, so
+    # both `setsid` (not on macOS) and `nohup` ("can't detach from console: Inappropriate ioctl")
+    # FAIL and the upgrade never starts. A plain subshell backgrounded with its OWN stdout/stderr
+    # redirected to the log does not hold the exec's stdout, so the exec's wait sees EOF and returns
+    # instantly, and the subshell keeps running after the parent sh exits.
+    detach = ("( %s ) </dev/null >>/tmp/upgrade.log 2>&1 & echo STARTED" % upgrade_sh)
     _, started = await exec_sh(vm, detach, 60)
     log_step("%s upgrade launch" % label, started[:80])
 
