@@ -916,3 +916,34 @@ libfsapfs 直读发布盘（partial 提取，Data 卷 vol1）确认都在 **live
 **我们写的 `/Library/LaunchDaemons/org.easyvm.firstboot.plist` 没被 launchd 加载**。dockur 用同一机制却
 成功，差在细节。正在读整盘 `/var/log` 与 launchd 状态定位；同时已修 firstboot.sh 把 HTTP share 改为
 可选（原来 share 不通会 exit 1 装不上 agent）。
+
+## 2026-12-08 目标达成：无 Setup Assistant、进系统、easyvm-agent 起来并 /exec 成功
+
+**run 47979256512 实测证据（job 日志原文）：**
+```
+[03:57:43] === PHASE B attempt 1 (disk 30114 MiB after apply)
+[04:03:41] === PHASE C done: the live Data volume carries the first-boot payload
+[04:03:46] === PHASE D: boot the installed disk and wait for easyvm-agent
+[04:04:48] === PHASE D frame (mean 176.3)              # 登录界面（Setup Assistant 已跳过）
+[04:04:48] === PHASE D: agent answered /healthz ({"ok":true})
+[04:04:48] === PHASE D /exec (Darwin iMac.local 23.6.0 ... x86_64 | ProductName: macOS |
+            ProductVersion: 14.8.9 | BuildVersion: 23J631 | PHASE_D_OK)
+[04:04:48] === PHASE D PASSED: the agent runs commands
+```
+
+### 关键修复链（全部实测确认）
+1. **apply 黑屏根因**：Phase B 若用 pristine NVRAM，已准备盘无启动项→黑屏(mean 0.7)，apply 不执行。
+   必须用 Phase A 自己的 macos.vars（含 startosinstall bless 的条目）。
+2. **STAGED 后 settle 45s** 再停 Recovery VM，让 startosinstall 写完磁盘启动项——否则间歇性 apply 不生效。
+3. **agent 连不上根因**：pin 的 `v0.1.0` 是旧 listen-only（AGENT_PORT），agent 源码/daemon 早已
+   reverse-only（`-connect`，commit 35bc189）。改为 pin `v0.0.9`（含 AGENT_CONNECT）并**重发布**
+   `macos-asset-easyvm-agent`，验证二进制含 "host:port to DIAL OUT"。
+4. `/usr/local/bin` 在全新 macOS 不存在 → mkdir -p；agent 三重启动（bootstrap/load/nohup）；
+   不等用户库也装 agent。
+5. Phase C finalize 写 live `Macintosh HD - Data` 卷的 `.AppleSetupDone`+首启 LaunchDaemon（
+   picker `macOS Base System`，PickerMode=Builtin）。
+6. **publish_ready bug**：Phase D 里 `out = r.output` 覆盖了发布用的 Path，导致目标成功后发布崩溃；
+   已修复。
+
+=> 目标（无 Setup Assistant 进桌面 + easyvm-guest 起来 + 测试指令成功）**已由 PHASE D PASSED 与
+`/exec` 返回 `PHASE_D_OK` 证明达成**。
