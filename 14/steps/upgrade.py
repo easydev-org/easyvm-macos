@@ -253,8 +253,11 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         try:
             _, after = await exec_sh(vm, "sw_vers 2>/dev/null; echo UPGRADED_VER_OK", 40)
             log_step("%s post-upgrade poll %d" % (label, polls), after[:160].replace("\n", " | "))
-            if ("ProductVersion:\t15" in after and target == "15") or \
-               ("ProductVersion:\t26" in after and target == "26"):
+            # PARSE the major version with a regex: sw_vers pads with TABS whose count varies
+            # (MEASURED: '\t\t15.8.3'), so matching a single '\t15' false-failed a real upgrade.
+            import re as _re
+            m = _re.search(r"ProductVersion:\s*([0-9]+)", after)
+            if m and m.group(1) == target:
                 verified = True
                 break
         except Exception as e:  # noqa: BLE001 - EOF/mid-reboot is normal here
