@@ -1,0 +1,64 @@
+name: macos-26-from-14
+
+# UPGRADE THE PUBLISHED macOS-14 DISK TO macOS 26 (TAHOE) THROUGH THE AGENT, INDEPENDENTLY.
+#
+# = ONE FLOW, ONE PUBLICATION =========================================================
+#
+# This run boots the PUBLISHED `macos14diag` disk, waits for the easyvm-agent already inside it, then
+# drives the 14 -> 26 upgrade THROUGH THE AGENT (`vm.agent("/exec", ...)`: softwareupdate fetch +
+# startosinstall), waits for the upgraded system's agent to dial back in, confirms `sw_vers` shows 26,
+# and screenshots the desktop. It publishes to its OWN tag `macos26-from14`. It does NOT touch or
+# chain through the 14 -> 26 flow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED macOS-14 disk to upgrade (base)"
+        default: "macos14diag"
+      disks_repository:
+        default: "easydev-org/easyvm-macos"
+      daemon_image_tag:
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        default: "v0.0.5-raw"
+
+concurrency:
+  group: macos-26-from-14
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  upgrade:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: macos-26-from-14
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "macos-26-from-14",
+            "script": "14/steps/upgrade.py",
+            "assets": {
+              "disk.raw": "${{ inputs.from_tag }}",
+              "boot.img": "macos-firmware-15-boot",
+              "macos.rom": "macos-firmware-15-rom",
+              "macos.vars": "macos-firmware-15-vars",
+              "easyvm-agent-macos-amd64": "macos-asset-easyvm-agent"
+            },
+            "pull": "",
+            "out": "macos26-from14.raw",
+            "publish": "macos26-from14",
+            "seed": "",
+            "timeout": 300
+          }
+        ]

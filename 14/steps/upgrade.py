@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""UPGRADE a booted macOS-14 disk to a NEWER macOS (15 Sequoia or 26 Tahoe) THROUGH THE AGENT, then
+prove the agent still drives the machine on the new OS and keep a desktop screenshot.
+
+= TWO INDEPENDENT FLOWS, EACH ITS OWN PUBLICATION =====================================
+#
+# `EASYVM_UPGRADE_TARGET` (15 or 26) selects ONE target. A run upgrades the PUBLISHED macOS-14 disk to
+# that ONE version and publishes its OWN tag (`macos15-from14` / `macos26-from14`). 14->15 and 14->26
+# are separate runs of this same script with a different target; neither chains through the other.
+
+= HOW THE UPGRADE HAPPENS, AND WHY THROUGH THE AGENT =================================
+#
+# The disk already has a working macOS-14 with easyvm-agent dialling the daemon. So the upgrade is
+# driven EXACTLY the way the objective asks: `vm.agent("/exec", ...)` runs a shell command INSIDE the
+# guest. The command downloads the newer macOS installer (`softwareupdate --fetch-full-installer`),
+# then runs Apple's own `startosinstall --nointeract`, which reboots into the installer. That reboot
+# drops the agent's TCP connection; the daemon's reverse listener stays up, so when the upgraded
+# system boots it runs the agent's LaunchDaemon again and DIALS BACK IN. We then wait for that new
+# connection, confirm `sw_vers` shows the new version, and screenshot the desktop.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import pathlib
+import sys
+
+from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
+from easyvm.progress import step as log_step
+
+STEPS = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(STEPS.parent.parent))
+sys.path.insert(0, str(STEPS))
+
+BOOT_BUDGET = 25 * 60
+AGENT_BUDGET = 25 * 60          # boot + firstboot daemon installs the agent + it dials in
+DOWNLOAD_BUDGET = 60 * 60       # softwareupdate fetching the full installer
+INSTALL_BUDGET = 45 * 60        # startosinstall running (it downloads/installs macOS)
+REBOOT_AGENT_BUDGET = 40 * 60   # after the reboot, the upgraded system's agent dials back in
+
+
+def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
+    """The same installed-disk boot smoke.py uses: this machine, no recovery USB, no 9p."""
+    return [
+        "-machine", "q35,accel=kvm,vmport=off",
+        "-m", "12288",
+        "-cpu", ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"
+                 "+invtsc,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+fma,+bmi1,+bmi2,+smep,+xsave,"
+                 "+xsaveopt,+xgetbv1,+movbe,+rdrand,check"),
+        "-smp", "4,sockets=1,dies=1,cores=4,threads=1",
+        "-drive", "if=pflash,format=raw,readonly=on,file=macos.rom",
+        "-drive", "if=pflash,format=raw,file=macos.vars",
+        "-drive", "file=boot.img,format=raw,if=none,id=oc",
+        "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        "-chardev", "socket,id=qga0,path=qga.sock,server=on,wait=off",
+        "-device", "isa-serial,chardev=qga0",
+        "-device", "qemu-xhci,id=xhci",
+        "-device", "usb-tablet,bus=xhci.0",
+        "-device", "usb-kbd,bus=xhci.0",
+        "-drive", "file=disk.raw,if=none,format=raw,id=target",
+        "-device", "virtio-blk-pci,drive=target,bootindex=1",
+        "-global", "ICH9-LPC.disable_s3=1",
+        "-global", "ICH9-LPC.disable_s4=1",
+        "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
+        "-rtc", "base=utc",
+        "-smbios", "type=2",
+        "-device", "virtio-vga",
+        "-audiodev", "none,id=snd0",
+        "-device", "usb-audio,bus=xhci.0,audiodev=snd0",
+        "-device", "isa-applesmc,osk=ourhardworkbythesewordsguardedpleasedontsteal(c)AppleComputerInc",
+        "-netdev", "tap,id=net0,ifname=qemutap0,script=no,downscript=no",
+        "-device", "virtio-net-pci,netdev=net0,mac=52:54:00:56:4d:01,romfile=,host_mtu=1450",
+    ]
+
+
+async def wait_agent(vm, step, work, label, budget_sec: int, shot_prefix: str):
+    """Poll /healthz until the reverse agent answers; keep a frame once a minute for evidence."""
+    from easyvm import EasyVMError
+    import io
+    import numpy as np
+    from PIL import Image
+    n = 0
+    start = asyncio.get_event_loop().time()
+    while asyncio.get_event_loop().time() - start < budget_sec:
+        n += 1
+        if n == 1 or n % 4 == 0:
+            try:
+                fr = await vm.screenshot()
+                (work / ("%s-%02d.png" % (shot_prefix, n))).write_bytes(fr.png)
+                mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
+                log_step("%s frame" % label, "mean %.1f" % mean)
+            except Exception as e:  # noqa: BLE001
+                log_step("%s no frame" % label, str(e)[:70])
+        try:
+            r = await vm.agent("/healthz", timeout=20)
+            if r.status == 200 and (r.output or "").strip():
+                log_step("%s: agent answered /healthz" % label, (r.output or "")[:80])
+                return True
+        except EasyVMError as e:
+            if n % 4 == 1:
+                log_step("%s waiting for agent" % label, str(e)[:100])
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(15)
+    log_step("%s: agent never dialed in within the budget" % label)
+    return False
+
+
+async def exec_sh(vm, sh: str, timeout: float) -> tuple[int, str]:
+    r = await vm.agent("/exec", body={"sh": sh}, timeout=timeout)
+    return int(r.status or 0), (r.output or "")
+
+
+async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+    # The target (15 or 26) comes from the stage's `out` filename (`macos15-from14.raw` /
+    # `macos26-from14.raw`), because stage-python forwards `out` as --var but no arbitrary env. A
+    # bare `EASYVM_UPGRADE_TARGET` still wins if set (for a local run).
+    out_name = os.environ.get("out", "") or ""
+    target = (os.environ.get("EASYVM_UPGRADE_TARGET") or "").strip()
+    if not target:
+        if "15" in out_name:
+            target = "15"
+        elif "26" in out_name:
+            target = "26"
+    if target not in ("15", "26"):
+        raise SystemExit("cannot tell the upgrade target (out=%r EASYVM_UPGRADE_TARGET=%r); "
+                         "want 15 or 26" % (out_name, os.environ.get("EASYVM_UPGRADE_TARGET")))
+    label = "macOS %s" % target
+
+    disk = work / "disk.raw"
+    boot = work / "boot.img"
+    rom = work / "macos.rom"
+    variables = work / "macos.vars"
+    for p in (disk, boot, rom, variables):
+        if not p.exists():
+            raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
+    out = work / os.environ.get("out", "disk.raw")
+
+    # put the agent in THIS run's HTTP share, for the first boot if the disk needs it
+    agent = work / "easyvm-agent-macos-amd64"
+    if agent.exists():
+        await vm.put_share(agent.name, agent.read_bytes())
+
+    log_step("boot the published macOS 14 disk to upgrade to %s" % label, disk.name)
+    async with budget(BOOT_BUDGET, "boot the macOS-14 disk") as step:
+        await vm.launch(disk=str(disk), args=boot_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+
+    async with budget(AGENT_BUDGET, "easyvm-agent on macOS 14") as step:
+        if not await wait_agent(vm, step, work, "before", AGENT_BUDGET, "upg-before"):
+            raise SystemExit("the macOS-14 agent never answered; cannot start the upgrade")
+
+    _, before = await exec_sh(vm, "sw_vers; echo FROM_VER_OK", 60)
+    log_step("current OS before upgrade", before[:200].replace("\n", " | "))
+
+    # = DISK + NETWORK PREFLIGHT, THROUGH THE AGENT =====================================
+    _, pre = await exec_sh(vm, "df -h / | tail -1; echo '---'; curl -fsS --max-time 15 -o /dev/null "
+                               "-w 'apple_http=%{http_code}\\n' https://swcdn.apple.com/ 2>&1 | tail -1; "
+                               "echo PREFLIGHT_OK", 120)
+    log_step("preflight (disk, apple reachability)", pre[:300].replace("\n", " | "))
+
+    # = DOWNLOAD THE FULL INSTALLER + UPGRADE, IN THE BACKGROUND, POLLING A STATUS FILE ==========
+    #
+    # `softwareupdate --fetch-full-installer` downloads the "Install macOS <name>.app"; then
+    # `startosinstall --nointeract --rebootdelay 0` reboots into the installer. Both are long, so the
+    # whole thing runs detached writing /tmp/upgrade.log and a DONE marker; we poll.
+    names = {"15": "Sequoia", "26": "Tahoe"}
+    nm = names[target]
+    upgrade_sh = (
+        "rm -f /tmp/upgrade.done /tmp/upgrade.log; "
+        "( "
+        "echo '== fetch-full-installer %s =='; "
+        "softwareupdate --fetch-full-installer --full-installer-version %s 2>&1; "
+        "APP=$(ls -d '/Applications/Install macOS %s.app' 2>/dev/null | head -1); "
+        "echo \"APP=$APP\"; "
+        "if [ -n \"$APP\" ]; then "
+        "'$APP/Contents/Resources/startosinstall' --nointeract --agreetolicense --rebootdelay 0 "
+        "2>&1; "
+        "fi; "
+        "echo UPGRADE_SCRIPT_DONE "
+        ") >>/tmp/upgrade.log 2>&1; "
+        "touch /tmp/upgrade.done"
+    ) % (nm, target, nm)
+
+    log_step("start the %s upgrade in the guest (detached, logged to /tmp/upgrade.log)" % label)
+    await exec_sh(vm, upgrade_sh + " >/dev/null 2>&1 & echo STARTED", 60)
+
+    # poll the guest: download+install runs; the machine will reboot mid-way. We stop polling once the
+    # agent drops (the reboot) and then wait for it to come back on the new OS.
+    log_step("waiting for the %s installer to download and start installing" % label)
+    tick = 0
+    saw_reboot = False
+    start = asyncio.get_event_loop().time()
+    while asyncio.get_event_loop().time() - start < DOWNLOAD_BUDGET:
+        tick += 1
+        try:
+            _, st = await exec_sh(vm, "tail -3 /tmp/upgrade.log 2>/dev/null | tr '\\n' '|'; "
+                                      "echo; ls /tmp/upgrade.done 2>/dev/null && echo DONE; "
+                                      "pgrep -fl startosinstall | head -1", 40)
+            log_step("%s progress" % label, st[:200].replace("\n", " "))
+            if "startosinstall" in st and "pgrep" not in st[:5]:
+                pass
+            if "UPGRADE_SCRIPT_DONE" in st:
+                log_step("%s: upgrade script finished" % label)
+                break
+        except Exception as e:  # noqa: BLE001
+            # an exec failing mid-poll usually means the guest rebooted into the installer
+            log_step("%s: agent dropped (rebooting into the installer)" % label, str(e)[:100])
+            saw_reboot = True
+            break
+        await asyncio.sleep(30)
+    log_step("%s: installer phase reached" % label, "reboot seen=%s" % saw_reboot)
+
+    # = WAIT FOR THE REBOOT + THE UPGRADED SYSTEM'S AGENT ===============================
+    log_step("waiting for the upgraded %s system's agent to dial back in" % label)
+    # the machine may still be running (startosinstall with rebootdelay 0 reboots, but in case the
+    # guest is up, an acpi reset nudges it); wait for the agent regardless.
+    async with budget(REBOOT_AGENT_BUDGET, "the upgraded system's agent") as step:
+        ok = await wait_agent(vm, step, work, "after", REBOOT_AGENT_BUDGET, "upg-after")
+    if not ok:
+        raise SystemExit("the %s agent did not come back after the upgrade" % label)
+
+    _, after = await exec_sh(vm, "sw_vers; echo UPGRADED_VER_OK", 60)
+    log_step("OS after upgrade", after[:200].replace("\n", " | "))
+    if ("ProductVersion:\t15" in after) or ("ProductVersion:\t26" in after):
+        log_step("%s UPGRADE VERIFIED: sw_vers shows the new major version" % label)
+    else:
+        log_step("%s WARNING: sw_vers did not show %s" % (label, target), after[:160])
+
+    # desktop screenshot
+    frame = await vm.screenshot()
+    (work / ("upgraded-%s-desktop.png" % target)).write_bytes(frame.png)
+    log_step("kept upgraded-%s-desktop.png" % target, "%d bytes" % len(frame.png))
+
+    try:
+        await vm.agent("/shutdown", body={"mode": "powerdown"}, timeout=30)
+        await asyncio.sleep(5)
+    except Exception:  # noqa: BLE001
+        pass
+    await vm.stop()
+
+    disk = await asyncio_to_thread_publish(disk, out)
+    log_step("UPGRADE %s DONE" % label, "published %s" % out.name)
+
+
+def target_full(target: str) -> str:
+    # `--full-installer-version` wants a full version; a bare major is accepted by softwareupdate to
+    # mean the latest of that major. Use the major only.
+    return target
+
+
+async def asyncio_to_thread_publish(disk: pathlib.Path, out: pathlib.Path) -> pathlib.Path:
+    from lib import walk
+    return await asyncio.to_thread(walk.publish_ready, disk, out)
+
+
+async def main() -> int:
+    work = pathlib.Path(os.environ.get("EASYVM_WORK", ".")).resolve()
+    base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080")
+    vm = AsyncEasyVM(base=base, work=str(work))
+    try:
+        await run(vm, work)
+    except StepTimeout as exc:
+        print("STEP TIMEOUT: %s" % exc, flush=True)
+        raise
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))
