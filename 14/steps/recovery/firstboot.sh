@@ -67,51 +67,6 @@ if ! curl -fsS --max-time 6 -o /dev/null "$SHARE/m14.log" 2>/dev/null; then
     log "share not reachable yet; continuing with LOCAL staged files only"
 fi
 
-# = INSTALL skipsetup.pkg AT FIRST BOOT, WHERE SystemVersion.plist EXISTS ================
-#
-# MEASURED (packages.log at USR1): skipsetup.pkg's postinstall printed
-#     "SystemVersion.plist unavailable; skipping Setup Assistant preferences"
-# - at install time the version plist is not there yet, so it only wrote .AppleSetupDone/.skipbuddy
-# and SKIPPED the com.apple.SetupAssistant preference, and Setup Assistant still launched. At the real
-# first boot SystemVersion.plist EXISTS, so installing skipsetup.pkg HERE writes the preference and
-# finishes the suppression before the Setup Assistant session begins (a LaunchDaemon runs first).
-if [ -f "/Library/Application Support/easyvm/skipsetup.pkg" ]; then
-    log "installing skipsetup.pkg at first boot (SystemVersion now present)"
-    /usr/sbin/installer -pkg "/Library/Application Support/easyvm/skipsetup.pkg" -target / -verboseR >>"$LOG" 2>&1 \
-        && log "skipsetup.pkg installed" || log "WARN skipsetup.pkg failed (continuing)"
-fi
-
-# = INSTALL THE ADMIN ACCOUNT PACKAGE (dockur's admin.pkg) ==============================
-#
-# MEASURED: admin.pkg CANNOT run at install/prepare time - its postinstall fails "local user database
-# is missing" because macOS creates /private/var/db/dslocal during FIRST BOOT, not while startosinstall
-# prepares. So launch.sh stages admin.pkg into the target and THIS first-boot daemon installs it, AFTER
-# waiting for the directory-service database to appear. This is dockur/macos's exact split.
-USER_DIR="/private/var/db/dslocal/nodes/Default/users"
-ADMIN_GROUP="/private/var/db/dslocal/nodes/Default/groups/admin.plist"
-slog "waiting for the local user database (agent starts regardless)"
-n=0
-while [ ! -d "$USER_DIR" ] || [ ! -f "$ADMIN_GROUP" ]; do
-    n=$((n + 1))
-    if [ "$n" -ge 150 ]; then
-        # DO NOT exit: the AGENT does not need a user account. A missing user DB must never keep the
-        # agent from starting - that was the old failure (exit 1 here = login screen with no agent).
-        log "user database did not appear in time; installing the agent and skipping the account"
-        break
-    fi
-    sleep 2
-done
-if [ -d "$USER_DIR" ] && [ -f "$ADMIN_GROUP" ] && [ -f "$BASE/admin.pkg" ]; then
-    log "installing admin.pkg"
-    if /usr/sbin/installer -pkg "$BASE/admin.pkg" -target / -verboseR >>"$LOG" 2>&1; then
-        log "admin.pkg installed"
-    else
-        log "ERROR: admin.pkg failed (continuing to install the agent anyway)"
-    fi
-else
-    log "no admin.pkg staged; skipping account creation"
-fi
-
 # THE AGENT, staged into the target by launch.sh (self-contained - no HTTP share dependency).
 #
 # /usr/local/bin DOES NOT EXIST ON A FRESH macOS. MEASURED from the booted disk: the daemon RAN
@@ -184,6 +139,65 @@ if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
     /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
 fi
 slog "agent start attempted"
+
+# = INSTALL skipsetup.pkg AT FIRST BOOT, WHERE SystemVersion.plist EXISTS ================
+#
+# MEASURED (packages.log at USR1): skipsetup.pkg's postinstall printed
+#     "SystemVersion.plist unavailable; skipping Setup Assistant preferences"
+# - at install time the version plist is not there yet, so it only wrote .AppleSetupDone/.skipbuddy
+# and SKIPPED the com.apple.SetupAssistant preference, and Setup Assistant still launched. At the real
+# first boot SystemVersion.plist EXISTS, so installing skipsetup.pkg HERE writes the preference and
+# finishes the suppression before the Setup Assistant session begins (a LaunchDaemon runs first).
+if [ -f "/Library/Application Support/easyvm/skipsetup.pkg" ]; then
+    log "installing skipsetup.pkg at first boot (SystemVersion now present)"
+    /usr/sbin/installer -pkg "/Library/Application Support/easyvm/skipsetup.pkg" -target / -verboseR >>"$LOG" 2>&1 \
+        && log "skipsetup.pkg installed" || log "WARN skipsetup.pkg failed (continuing)"
+fi
+
+# = INSTALL THE ADMIN ACCOUNT PACKAGE (dockur's admin.pkg) ==============================
+#
+# MEASURED: admin.pkg CANNOT run at install/prepare time - its postinstall fails "local user database
+# is missing" because macOS creates /private/var/db/dslocal during FIRST BOOT, not while startosinstall
+# prepares. So launch.sh stages admin.pkg into the target and THIS first-boot daemon installs it, AFTER
+# waiting for the directory-service database to appear. This is dockur/macos's exact split.
+USER_DIR="/private/var/db/dslocal/nodes/Default/users"
+ADMIN_GROUP="/private/var/db/dslocal/nodes/Default/groups/admin.plist"
+slog "waiting for the local user database (agent starts regardless)"
+n=0
+while [ ! -d "$USER_DIR" ] || [ ! -f "$ADMIN_GROUP" ]; do
+    n=$((n + 1))
+    if [ "$n" -ge 150 ]; then
+        # DO NOT exit: the AGENT does not need a user account. A missing user DB must never keep the
+        # agent from starting - that was the old failure (exit 1 here = login screen with no agent).
+        log "user database did not appear in time; installing the agent and skipping the account"
+        break
+    fi
+    sleep 2
+done
+if [ -d "$USER_DIR" ] && [ -f "$ADMIN_GROUP" ] && [ -f "$BASE/admin.pkg" ]; then
+    log "installing admin.pkg"
+    if /usr/sbin/installer -pkg "$BASE/admin.pkg" -target / -verboseR >>"$LOG" 2>&1; then
+        log "admin.pkg installed"
+    else
+        log "ERROR: admin.pkg failed (continuing to install the agent anyway)"
+    fi
+else
+    log "no admin.pkg staged; skipping account creation"
+fi
+
+# ENSURE THE AGENT IS STILL RUNNING after the account work (admin.pkg's installer can be slow or
+# re-run launchd), and do NOT remove the setup daemon unless the agent is genuinely alive - keeping
+# the daemon means a later boot retries.
+if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
+    slog "agent not running after account step; relaunching directly"
+    /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
+    sleep 2
+fi
+if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
+    slog "agent STILL not running; keeping the first-boot daemon for the next boot"
+    exit 1
+fi
+slog "agent is running"
 
 # report success to the share FIRST, then remove ourselves so a failure keeps the daemon for a retry
 curl -fsS --max-time 5 -X POST --data-binary "AGENT_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
