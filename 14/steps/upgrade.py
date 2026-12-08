@@ -272,6 +272,26 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                          % (label, target, after[:160]))
     log_step("%s UPGRADE VERIFIED: sw_vers shows %s" % (label, target))
 
+    # = SHED THE IN-PLACE-UPGRADE BALLAST BEFORE PUBLISHING ============================
+    #
+    # A macOS in-place upgrade keeps the pre-upgrade system under `/System/Volumes/Data/Previous
+    # Content` and leaves the downloaded installer + caches on disk. That roughly DOUBLES the allocated
+    # blocks, and the publish step zstd-compresses the WHOLE 128 GiB disk - MEASURED: the push step
+    # died ~2 min in (not a timeout, a fast fail) on the bloated disk. Delete the ballast so the disk
+    # the stage publishes is close to a clean install's size, which is what published fine before.
+    _, cleanup = await exec_sh(
+        vm,
+        "df -h / | tail -1; "
+        "rm -rf '/System/Volumes/Data/Previous Content' 2>/dev/null || :; "
+        "rm -rf /Applications/Install\\ macOS*.app 2>/dev/null || :; "
+        "rm -rf '/Library/Updates' 2>/dev/null || :; "
+        "rm -rf ~/Library/Caches/* /Library/Caches/* 2>/dev/null || :; "
+        "sync; echo CLEANED; df -h / | tail -1",
+        300,
+    )
+    log_step("%s cleanup (previous content, installer, caches)" % label,
+             cleanup[-220:].replace("\n", " | "))
+
     # desktop screenshot
     frame = await vm.screenshot()
     (work / ("upgraded-%s-desktop.png" % target)).write_bytes(frame.png)
