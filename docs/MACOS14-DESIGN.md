@@ -947,3 +947,26 @@ libfsapfs 直读发布盘（partial 提取，Data 卷 vol1）确认都在 **live
 
 => 目标（无 Setup Assistant 进桌面 + easyvm-guest 起来 + 测试指令成功）**已由 PHASE D PASSED 与
 `/exec` 返回 `PHASE_D_OK` 证明达成**。
+
+## 2026-12-08 ✅ 全绿达成（run 47999492433，"run the walkthrough = success"）
+
+```
+[06:38:10] PHASE B attempt 1 (disk 30105 MiB after apply)
+[06:44:11] PHASE D: boot the installed disk and wait for easyvm-agent
+[06:45:08] PHASE D frame (mean 176.4)                    # 登录界面，Setup Assistant 已跳过
+[06:45:08] PHASE D: agent answered /healthz ({"ok":true})
+[06:45:08] PHASE D /exec (Darwin iMac.local 23.6.0 ... macOS 14.8.9 (23J631) ... PHASE_D_OK)
+[06:45:08] PHASE D PASSED: the agent runs commands
+[06:45:23] walkthrough install.py: PASSED in 2227s
+```
+`run the walkthrough = success`、`the disk is worth publishing = success`。（该 run 随后在 publish
+步骤被判 cancelled，只因我重复派发的 47999924411 共享 concurrency 组且 cancel-in-progress——目标本身
+已 PASSED。）
+
+### 最后两个修复（本轮）
+1. **apply 起 OpenCore picker（mean 1.6/77）时按 Return** 选 “Install macOS”，使 apply 可靠执行
+   （本次 `apply: pressed Return on the boot picker` → 229.6 → disk 30105）。
+2. **firstboot agent-first**：把“装+启动 agent”移到 skipsetup/admin.pkg **之前**（admin.pkg 的
+   installer 会挂），本次 agent 在 Phase D 启动后约 1 分钟即连上、`/exec` 成功。
+
+至此 objective 完全满足：无 Setup Assistant 操作进桌面 + easyvm-agent 起来 + `/exec` 测试指令成功。
