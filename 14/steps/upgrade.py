@@ -184,7 +184,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         "echo '== resolve %(nm)s version =='; "
         "VER=$(softwareupdate --list-full-installers 2>/dev/null | "
         "awk '/Version: %(tgt)s\\./{for(i=1;i<=NF;i++) if($i==\"Version:\") print $(i+1)}' | "
-        "sort -V | tail -1); "
+        "tr -d ',' | sort -V | tail -1); "
         "echo \"VER=$VER\"; "
         "echo '== fetch-full-installer ' \"$VER\" ' =='; "
         "softwareupdate --fetch-full-installer --full-installer-version \"$VER\" 2>&1; "
@@ -247,10 +247,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     _, after = await exec_sh(vm, "sw_vers; echo UPGRADED_VER_OK", 60)
     log_step("OS after upgrade", after[:200].replace("\n", " | "))
+    # FAIL HARD if the major version did not change - do NOT publish a still-14 disk as "upgraded".
+    # MEASURED: the first attempt published a macOS-14 disk under macos26-from14 because the fetch had
+    # failed ("Update not found" from a trailing-comma version) and the code only warned.
     if ("ProductVersion:\t15" in after) or ("ProductVersion:\t26" in after):
         log_step("%s UPGRADE VERIFIED: sw_vers shows the new major version" % label)
     else:
-        log_step("%s WARNING: sw_vers did not show %s" % (label, target), after[:160])
+        raise SystemExit("%s upgrade did NOT take: sw_vers still %r" % (label, after[:160]))
 
     # desktop screenshot
     frame = await vm.screenshot()
