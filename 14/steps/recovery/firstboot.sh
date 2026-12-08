@@ -39,9 +39,11 @@ log() { echo "[firstboot] $*" >> "$LOG"; }
 # ALSO ECHO TO THE FILE-BACKED SERIAL, so Phase D (which launches this installed system with a
 # `-chardev file,...,path=dbg-d.log` serial) can read the log from the host even when the agent never
 # dials in. The device name varies (/dev/cu.serial1, /dev/tty.serial1...); pick the first that exists.
-SER=""
-for c in /dev/cu.serial* /dev/tty.serial*; do [ -e "$c" ] && { SER="$c"; break; }; done
-slog() { local m="[firstboot] $*"; echo "$m" >> "$LOG"; [ -n "$SER" ] && echo "$m" > "$SER" 2>/dev/null || :; }
+# LOG TO THE FILE ONLY. THE OLD slog ALSO WROTE TO /dev/cu.serial* for Phase-D diagnostics, but a
+# write to a serial device with no reader can BLOCK, and MEASURED it wedged the daemon between
+# "agent installed" and writing the agent's LaunchDaemon (agent binary present, plist MISSING) - so the
+# agent never started. The serial channel is not worth that risk; the on-disk log is enough.
+slog() { echo "[firstboot] $*" >> "$LOG"; }
 
 # BEACON FIRST, so a boot PROVES this daemon ran even if everything after it fails. The share is the
 # daemon's HTTP /shared/ (the only channel reachable from the installed system); a POST of a marker
