@@ -279,7 +279,7 @@ def make_picker_boot(src_boot: pathlib.Path, dst_boot: pathlib.Path) -> None:
         p.unlink(missing_ok=True)
 
 
-async def wait_apply_and_settle(disk, step) -> int:
+async def wait_apply_and_settle(disk, step, vm=None, work=None) -> int:
     """Phase B: wait until Apple's installer has APPLIED the OS on the prepared disk.
 
     MEASURED shape: a prepared disk is ~27804 MiB allocated; after apply it is ~30100 MiB (the fresh
@@ -295,10 +295,26 @@ async def wait_apply_and_settle(disk, step) -> int:
     start = asyncio.get_event_loop().time()
     stall_start = start
     grew_past_prepare = False
+    shots = 0
     while True:
         mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
         if step is not None:
             step.note("apply: disk allocates %d MiB" % mib)
+        # KEEP A FRAME EVERY ~2 MIN so a stuck apply shows WHAT the disk booted to (Apple logo? the
+        # installer's progress? a black screen? the OpenCore picker?). Without it a stuck apply is
+        # only a number that did not move.
+        shots += 1
+        if vm is not None and work is not None and (shots == 2 or shots % 4 == 0):
+            try:
+                import io
+                import numpy as np
+                from PIL import Image
+                fr = await vm.screenshot()
+                mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
+                (work / ("apply-%02d.png" % shots)).write_bytes(fr.png)
+                log_step("apply screen", "mean %.1f (frame apply-%02d.png)" % (mean, shots))
+            except Exception:  # noqa: BLE001
+                pass
         if mib >= PREPARE_MIB:
             grew_past_prepare = True
         # Bail EARLY when the disk is sitting at the prepare size and not moving: that is a stuck
@@ -688,7 +704,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         for _ in range(6):
             await vm.key("ret")
             await asyncio.sleep(5)
-        applied = await wait_apply_and_settle(disk, step=None)
+        applied = await wait_apply_and_settle(disk, step=None, vm=vm, work=work)
         log_step("PHASE B attempt %d" % (attempt + 1), "disk %d MiB after apply" % applied)
         # tolerate an already-stopped machine (the apply may have powered it off itself)
         try:
