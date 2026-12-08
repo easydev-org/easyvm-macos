@@ -149,11 +149,13 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
         "-device", "usb-kbd,bus=xhci.0",
         "-drive", "file=recovery.dmg,media=disk,if=none,id=rec,readonly=on",
         "-device", "usb-storage,bus=xhci.0,drive=rec",
-        # discard=unmap: THE GUEST'S DELETES MUST REACH THE HOST FILE. Phase D deletes the installer
-        # leftovers, the sleepimage and caches inside the guest, and without this those blocks stay
-        # ALLOCATED in the sparse raw - so the publish zstd compresses dead bytes. For a raw backend
-        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly.
-        "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
+        # NO discard=unmap HERE, ON PURPOSE. Phase B's commit check (wait_apply_and_settle) decides
+        # Apple's installer applied the OS by watching the ALLOCATED size grow past 29 500 MiB. With
+        # discard=unmap on this drive the installer TRIMs the staging blocks as it writes the new
+        # system, so the net allocation STALLS at ~27 600 MiB and never passes the threshold -
+        # MEASURED: two apply attempts both "did not commit (disk 27647/27672 MiB)" and retried
+        # forever. The reclaim (discard + Phase D cleanup) belongs on the FINAL boot, not here.
+        "-drive", "file=disk.raw,if=none,format=raw,id=target",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
