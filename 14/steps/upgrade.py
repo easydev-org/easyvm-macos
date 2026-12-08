@@ -162,8 +162,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # = DISK + NETWORK PREFLIGHT, THROUGH THE AGENT =====================================
     _, pre = await exec_sh(vm, "df -h / | tail -1; echo '---'; curl -fsS --max-time 15 -o /dev/null "
                                "-w 'apple_http=%{http_code}\\n' https://swcdn.apple.com/ 2>&1 | tail -1; "
-                               "echo PREFLIGHT_OK", 120)
-    log_step("preflight (disk, apple reachability)", pre[:300].replace("\n", " | "))
+                               "echo '--- full installers offered ---'; "
+                               "softwareupdate --list-full-installers 2>&1 | head -40; "
+                               "echo PREFLIGHT_OK", 180)
+    log_step("preflight (disk, apple, installers)", pre[:900].replace("\n", " | "))
 
     # = DOWNLOAD THE FULL INSTALLER + UPGRADE, IN THE BACKGROUND, POLLING A STATUS FILE ==========
     #
