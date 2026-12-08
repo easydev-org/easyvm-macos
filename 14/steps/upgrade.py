@@ -59,7 +59,14 @@ def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        "-drive", "file=disk.raw,if=none,format=raw,id=target",
+        # discard=unmap: THE GUEST'S DELETES MUST REACH THE HOST FILE. An in-place macOS upgrade
+        # leaves the old system under `/Previous Content` plus the ~14 GiB installer; we delete them,
+        # and without discard=unmap those blocks STAY ALLOCATED in the sparse raw, so the publish's
+        # zstd writes a ~37 GiB .zst next to a ~45 GiB raw and the runner's disk fills DURING
+        # compression (MEASURED: push died ~147 s in, exactly when zstd finished, and the job log
+        # blob never uploaded - the classic signature of an out-of-space runner). For a raw backend
+        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), so this reclaims the host blocks directly.
+        "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
@@ -303,6 +310,23 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     except Exception:  # noqa: BLE001
         pass
     await vm.stop()
+
+    # = RECLAIM THE HOST'S SPARSE BLOCKS BEFORE THE PUBLISH COMPRESSES IT =====================
+    # discard=unmap (above) lets the guest's deletes punch holes while it runs; this is the belt:
+    # after the VM is stopped nothing is writing the raw, so turn every all-zero extent into a hole.
+    # MAXIMUM BENEFIT FOR MINIMUM COST: `fallocate --dig-holes` walks the extents and punches only
+    # the zero ones, which is seconds on a sparse file and needs no second copy of 128 GiB.
+    # MEASURED REASON: the publish zstd wrote a ~37 GiB .zst beside a ~45 GiB raw and the runner ran
+    # out of disk DURING compression (push died ~147 s in, job log never uploaded).
+    try:
+        import subprocess
+        before = subprocess.run(["du", "-B1", "--apparent-size", str(disk)],
+                                capture_output=True, text=True)
+        subprocess.run(["fallocate", "--dig-holes", str(disk)], timeout=600, check=False)
+        after = subprocess.run(["du", "-B1", str(disk)], capture_output=True, text=True)
+        log_step("%s reclaimed sparse blocks on the host disk" % label, after.stdout.strip())
+    except Exception as e:  # noqa: BLE001 - a sparsify that fails must not lose the disk
+        log_step("%s sparsify skipped" % label, str(e)[:120])
 
     disk = await asyncio_to_thread_publish(disk, out)
     log_step("UPGRADE %s DONE" % label, "published %s" % out.name)
