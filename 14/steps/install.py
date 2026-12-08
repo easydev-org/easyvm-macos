@@ -833,12 +833,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         try:
             r = await vm.agent("/exec", body={"sh": "uname -a; sw_vers 2>/dev/null; echo PHASE_D_OK"},
                                timeout=60)
-            out = (r.output or "")
-            log_step("PHASE D /exec", out[:300].replace("\n", " | "))
-            if "PHASE_D_OK" in out:
+            exec_out = (r.output or "")
+            log_step("PHASE D /exec", exec_out[:300].replace("\n", " | "))
+            if "PHASE_D_OK" in exec_out:
                 log_step("PHASE D PASSED: the agent runs commands")
             else:
-                log_step("PHASE D: /exec ran but marker missing", out[:200])
+                log_step("PHASE D: /exec ran but marker missing", exec_out[:200])
         except Exception as e:  # noqa: BLE001
             log_step("PHASE D: /exec failed", str(e)[:160])
     else:
