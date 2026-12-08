@@ -673,7 +673,13 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # but we do not need to reach it, only to let the apply commit). Then we power off.
     log_step("PHASE B: boot the prepared disk so Apple's installer applies the OS")
     applied = 0
-    for attempt in range(3):
+    for attempt in range(6):
+        # RESTORE THE PRISTINE NVRAM BEFORE EACH APPLY BOOT. After Phase A the Recovery USB is blessed
+        # in macos.vars; OpenCore then re-boots RECOVERY instead of the disk's "Install macOS" entry, so
+        # the apply never runs (disk stays at the prepare size). A pristine store removes that blessed
+        # entry so firmware/OpenCore boots the disk and its installer applies. This is the SAME fix
+        # that made Phase C's picker reliable.
+        await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
         async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
             await safe_launch(vm, disk=str(disk),
                         args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
