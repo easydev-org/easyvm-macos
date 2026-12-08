@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
+import shlex
 import sys
 
 from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
@@ -188,7 +189,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     ) % (nm, target, nm)
 
     log_step("start the %s upgrade in the guest (detached, logged to /tmp/upgrade.log)" % label)
-    await exec_sh(vm, upgrade_sh + " >/dev/null 2>&1 & echo STARTED", 60)
+    # FULLY DETACH the background job: `setsid … </dev/null >/tmp/upgrade.log 2>&1 &` so the exec that
+    # starts it does NOT inherit the child's stdout/stderr - the agent's exec waits for EOF on those
+    # fds, and an inherited pipe made the STARTING exec time out (MEASURED: 'agent exec: read … i/o
+    # timeout' right after 'start the upgrade'). Then a separate quick echo prints STARTED.
+    detach = ("setsid /bin/sh -c %s </dev/null >>/tmp/upgrade.log 2>&1 & echo STARTED"
+              % shlex.quote(upgrade_sh))
+    _, started = await exec_sh(vm, detach, 60)
+    log_step("%s upgrade launch" % label, started[:80])
 
     # poll the guest: download+install runs; the machine will reboot mid-way. We stop polling once the
     # agent drops (the reboot) and then wait for it to come back on the new OS.
