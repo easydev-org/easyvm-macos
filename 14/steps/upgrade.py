@@ -236,24 +236,38 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await asyncio.sleep(30)
     log_step("%s: installer phase reached" % label, "reboot seen=%s" % saw_reboot)
 
-    # = WAIT FOR THE REBOOT + THE UPGRADED SYSTEM'S AGENT ===============================
-    log_step("waiting for the upgraded %s system's agent to dial back in" % label)
-    # the machine may still be running (startosinstall with rebootdelay 0 reboots, but in case the
-    # guest is up, an acpi reset nudges it); wait for the agent regardless.
-    async with budget(REBOOT_AGENT_BUDGET, "the upgraded system's agent") as step:
-        ok = await wait_agent(vm, step, work, "after", REBOOT_AGENT_BUDGET, "upg-after")
-    if not ok:
-        raise SystemExit("the %s agent did not come back after the upgrade" % label)
+    # = WAIT FOR THE REBOOT(S) AND VERIFY THE NEW VERSION, RETRYING THROUGH THE CHAOS ==========
+    #
+    # startosinstall reboots into the installer, which runs and reboots AGAIN into the upgraded OS -
+    # so the agent answers /healthz at several points and the very next exec can hit EOF mid-reboot
+    # (MEASURED: 14->15 reached 'after: agent answered' then 'agent exec: EOF' on sw_vers). So do not
+    # verify ONCE: poll sw_vers until it reports the TARGET major (or the budget ends), treating any
+    # EOF / not-connected as "still rebooting, wait more".
+    log_step("waiting for the upgraded %s system and verifying sw_vers (retrying through reboots)" % label)
+    verified = False
+    after = ""
+    start = asyncio.get_event_loop().time()
+    polls = 0
+    while asyncio.get_event_loop().time() - start < REBOOT_AGENT_BUDGET:
+        polls += 1
+        try:
+            _, after = await exec_sh(vm, "sw_vers 2>/dev/null; echo UPGRADED_VER_OK", 40)
+            log_step("%s post-upgrade poll %d" % (label, polls), after[:160].replace("\n", " | "))
+            if ("ProductVersion:\t15" in after and target == "15") or \
+               ("ProductVersion:\t26" in after and target == "26"):
+                verified = True
+                break
+        except Exception as e:  # noqa: BLE001 - EOF/mid-reboot is normal here
+            log_step("%s post-upgrade poll %d: agent busy/rebooting" % (label, polls), str(e)[:90])
+        await asyncio.sleep(20)
 
-    _, after = await exec_sh(vm, "sw_vers; echo UPGRADED_VER_OK", 60)
     log_step("OS after upgrade", after[:200].replace("\n", " | "))
-    # FAIL HARD if the major version did not change - do NOT publish a still-14 disk as "upgraded".
-    # MEASURED: the first attempt published a macOS-14 disk under macos26-from14 because the fetch had
-    # failed ("Update not found" from a trailing-comma version) and the code only warned.
-    if ("ProductVersion:\t15" in after) or ("ProductVersion:\t26" in after):
-        log_step("%s UPGRADE VERIFIED: sw_vers shows the new major version" % label)
-    else:
-        raise SystemExit("%s upgrade did NOT take: sw_vers still %r" % (label, after[:160]))
+    # FAIL HARD if the major version never became the target - do NOT publish a still-14 disk as
+    # "upgraded". (First attempt published a 14 disk as macos26-from14 because it only warned.)
+    if not verified:
+        raise SystemExit("%s upgrade did NOT take: sw_vers never showed %s (last %r)"
+                         % (label, target, after[:160]))
+    log_step("%s UPGRADE VERIFIED: sw_vers shows %s" % (label, target))
 
     # desktop screenshot
     frame = await vm.screenshot()
