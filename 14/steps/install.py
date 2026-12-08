@@ -238,7 +238,7 @@ def boot_disk_args(disk: str, boot: str, rom: str, variables: str,
         # ALLOCATED in the sparse raw - so the publish zstd compresses dead bytes. For a raw backend
         # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly. See the
         # docstring: this is ONLY on for Phase D (discard=True), never for the Phase B apply.
-        tgt,
+        "-drive", tgt,
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
