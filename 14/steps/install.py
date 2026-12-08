@@ -313,6 +313,14 @@ async def wait_apply_and_settle(disk, step, vm=None, work=None) -> int:
                 mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
                 (work / ("apply-%02d.png" % shots)).write_bytes(fr.png)
                 log_step("apply screen", "mean %.1f (frame apply-%02d.png)" % (mean, shots))
+                # THE APPLY BOOT SHOWS THE OPENCORE PICKER ON SOME RUNS (MEASURED: mean ~1.6, the
+                # dark two-icon picker) instead of auto-booting the installer; without a Return the
+                # installer never runs and the disk stays at the prepare size. The Setup-Assistant /
+                # installer screen is bright (~230) and black is ~0.5. So: on a mid-dark picker frame,
+                # press Return to boot the highlighted "Install macOS" entry.
+                if 0.8 < mean < 8.0:
+                    await vm.key("ret")
+                    log_step("apply: pressed Return on the boot picker")
             except Exception:  # noqa: BLE001
                 pass
         if mib >= PREPARE_MIB:
