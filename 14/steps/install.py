@@ -317,6 +317,51 @@ async def wait_apply_and_settle(disk, step) -> int:
         await asyncio.sleep(30)
 
 
+async def wait_absent(vm, budget_sec: float = 120) -> None:
+    """Wait until the daemon reports the machine is gone (phase absent/destroyed), so a following
+    `launch` does not race a still-tearing-down qemu. `stop` already waits for teardown, but a machine
+    that powered ITSELF off (the apply reboots) can leave the slot `stopping` for a moment; polling
+    the state makes the transition explicit instead of racing it."""
+    start = asyncio.get_event_loop().time()
+    while asyncio.get_event_loop().time() - start < budget_sec:
+        try:
+            st = await vm.state()
+        except Exception:  # noqa: BLE001
+            return
+        phase = ((st.get("qemu") or {}).get("phase") or "").lower()
+        status = (st.get("status") or "").lower()
+        if phase in ("", "absent", "stopped", "destroyed") and status in ("", "destroyed", "idle", "absent"):
+            return
+        if not (st.get("qemu") or {}).get("running") and phase not in ("stopping",):
+            return
+        await asyncio.sleep(2)
+
+
+async def safe_launch(vm, *, disk, args, overlay, timeout_sec) -> None:
+    """Launch, RETRYING the transient 'qmp socket held' race. MEASURED (run 47926773098): Phase B's
+    launch fired while Phase A's qemu still held `drive.sock.qmp`, and the daemon answered
+    'resource temporarily unavailable ... is another process already holding this socket?'. That is a
+    teardown race, not a real failure: wait for the slot to go absent and try again a few times."""
+    await wait_absent(vm)
+    last = None
+    for attempt in range(6):
+        try:
+            await vm.launch(disk=disk, args=args, overlay=overlay, timeout_sec=timeout_sec)
+            return
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            last = e
+            if "drive.sock.qmp" in msg or "temporarily unavailable" in msg or "already held" in msg \
+                    or "already running" in msg:
+                log_step("launch retry", "qmp/slot busy (attempt %d): %s" % (attempt + 1, msg[:90]))
+                await wait_absent(vm)
+                await asyncio.sleep(5)
+                continue
+            raise
+    if last:
+        raise last
+
+
 async def stage_files(vm: AsyncEasyVM, work: pathlib.Path) -> pathlib.Path:
     """Write the account and the payloads into a LOCAL directory that qemu exports as 9p.
 
@@ -492,10 +537,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     if os.environ.get("EASYVM_14_BOOT") == "pristine":
         log_step("DIAGNOSTIC: boot the PRISTINE Apple recovery (no patch, no 9p)")
         async with budget(BOOT_BUDGET, "boot the pristine Recovery image") as step:
-            await vm.launch(disk=str(disk),
-                            args=install_args(str(disk), str(recovery), str(boot),
-                                              str(rom), str(variables), ""),
-                            overlay=False, timeout_sec=BOOT_BUDGET)
+            await safe_launch(vm, disk=str(disk),
+                              args=install_args(str(disk), str(recovery), str(boot),
+                                                str(rom), str(variables), ""),
+                              overlay=False, timeout_sec=BOOT_BUDGET)
             step.note("qemu answered")
         for _ in range(6):
             await vm.key("ret")
@@ -570,10 +615,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     log_step("boot the patched recovery", "%s -> %s" % (recovery.name, disk.name))
     async with budget(BOOT_BUDGET, "boot the Recovery image") as step:
-        await vm.launch(disk=str(disk),
-                        args=install_args(str(disk), str(recovery), str(boot),
-                                          str(rom), str(variables), ninep_dir),
-                        overlay=False, timeout_sec=BOOT_BUDGET)
+        await safe_launch(vm, disk=str(disk),
+                          args=install_args(str(disk), str(recovery), str(boot),
+                                            str(rom), str(variables), ninep_dir),
+                          overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
     await walk.record(vm, work)
 
@@ -630,9 +675,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     applied = 0
     for attempt in range(3):
         async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
-            await vm.launch(disk=str(disk),
-                            args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
-                            overlay=False, timeout_sec=BOOT_BUDGET)
+            await safe_launch(vm, disk=str(disk),
+                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
             step.note("qemu answered")
         for _ in range(6):
             await vm.key("ret")
@@ -675,10 +720,10 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
     (share / "FINALIZE").write_text("1\n")
     async with budget(BOOT_BUDGET, "boot Recovery for finalize") as step:
-        await vm.launch(disk=str(disk),
-                        args=install_args(str(disk), str(recovery), str(boot_fin),
-                                          str(rom), str(variables), ninep_dir),
-                        overlay=False, timeout_sec=BOOT_BUDGET)
+        await safe_launch(vm, disk=str(disk),
+                          args=install_args(str(disk), str(recovery), str(boot_fin),
+                                            str(rom), str(variables), ninep_dir),
+                          overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
     # WAIT FOR THE PICKER, THEN CLICK `macOS Base System` (the Recovery USB).
     #
@@ -743,7 +788,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     log_step("PHASE D: boot the installed disk and wait for easyvm-agent")
     await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
     async with budget(BOOT_BUDGET, "boot the installed disk for the agent") as step:
-        await vm.launch(disk=str(disk),
+        await safe_launch(vm, disk=str(disk),
                         args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
                         overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
