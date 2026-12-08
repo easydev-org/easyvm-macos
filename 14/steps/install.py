@@ -201,10 +201,22 @@ def install_args(disk: str, recovery: str, boot: str, rom: str, variables: str,
     ]
 
 
-def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
-    """THE INSTALLED-DISK BOOT (Phase B): the same machine as install_args, minus the recovery USB
-    and the 9p share. This is byte-for-byte what smoke.py boots, so applying the OS here writes the
-    disk the way the smoke later reads it."""
+def boot_disk_args(disk: str, boot: str, rom: str, variables: str,
+                   discard: bool = False) -> list[str]:
+    """THE INSTALLED-DISK BOOT: the same machine as install_args, minus the recovery USB and the 9p
+    share. This is byte-for-byte what smoke.py boots, so applying the OS here writes the disk the way
+    the smoke later reads it.
+
+    discard=unmap IS OFF BY DEFAULT AND THAT IS LOAD-BEARING. Phase B (the apply) uses these args
+    WITHOUT discard: `wait_apply_and_settle` decides the apply committed by watching the ALLOCATED
+    size grow past 29 500 MiB. With discard on, the installer TRIMs the old volume into
+    `/Previous Content` and the staging as it writes the new system, so the net allocation DROPS
+    (MEASURED: 27741 MiB after prepare -> 14001 MiB after a SUCCESSFUL apply whose screen was the
+    bright 229.6 Setup Assistant) and the threshold is never reached - the leg then retries a
+    committed apply forever. Only Phase D turns it on, where the guest deletes the installer /
+    sleepimage / caches and we WANT the host blocks reclaimed before the publish compresses them.
+    """
+    tgt = "file=disk.raw,if=none,format=raw,id=target" + (",discard=unmap" if discard else "")
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-m", "12288",
@@ -224,8 +236,9 @@ def boot_disk_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
         # discard=unmap: THE GUEST'S DELETES MUST REACH THE HOST FILE. Phase D deletes the installer
         # leftovers, the sleepimage and caches inside the guest, and without this those blocks stay
         # ALLOCATED in the sparse raw - so the publish zstd compresses dead bytes. For a raw backend
-        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly.
-        "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
+        # QEMU implements UNMAP as fallocate(PUNCH_HOLE), reclaiming the host blocks directly. See the
+        # docstring: this is ONLY on for Phase D (discard=True), never for the Phase B apply.
+        tgt,
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
         "-global", "ICH9-LPC.disable_s4=1",
@@ -727,6 +740,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         # pristine restore is only for Phase C (where the OS self-bless must not bypass the picker).
         async with budget(BOOT_BUDGET, "the prepared disk to apply the OS") as step:
             await safe_launch(vm, disk=str(disk),
+                        # NO discard for the apply: see boot_disk_args' docstring - it TRIMs the
+                        # allocation below the 29 500 MiB commit threshold and the apply loops.
                         args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
                         overlay=False, timeout_sec=BOOT_BUDGET)
             step.note("qemu answered")
@@ -840,7 +855,9 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
     async with budget(BOOT_BUDGET, "boot the installed disk for the agent") as step:
         await safe_launch(vm, disk=str(disk),
-                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables)),
+                        # discard=True ONLY here: Phase D deletes the installer/sleepimage/caches in
+                        # the guest and we want those host blocks reclaimed before the publish runs.
+                        args=boot_disk_args(str(disk), str(boot), str(rom), str(variables), discard=True),
                         overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
     for _ in range(6):
