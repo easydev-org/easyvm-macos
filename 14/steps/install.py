@@ -673,9 +673,20 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         log_step("wait for the target disk to carry the copy")
         async with budget(INSTALL_BUDGET, "the target disk to fill") as step:
             written = await wait_disk_written(step, disk)
+        # LET startosinstall FINISH BLESSING THE DISK BEFORE WE KILL THE VM. launch.sh reports STAGED
+        # then `kill -USR1`s startosinstall; the machine reboots INTO the apply. If we hard-stop the
+        # VM the instant STAGED lands, startosinstall may not have written/finalised the disk's boot
+        # entry, so the next boot (the apply) does nothing and the disk stays at the prepare size -
+        # MEASURED as the intermittent "apply stuck at 27743 MiB" failure. Waiting here lets the
+        # prepare-side finalise complete.
+        log_step("settle after STAGED before stopping the Recovery VM")
+        await asyncio.sleep(45)
         log_step("the prepare phase is over", "disk %d MiB allocated" % written)
     finally:
-        await vm.stop()
+        try:
+            await vm.stop()
+        except Exception:  # noqa: BLE001
+            pass
 
     # = PHASE B - BOOT THE PREPARED DISK SO APPLE'S INSTALLER *APPLIES* THE OS ==========
     #
