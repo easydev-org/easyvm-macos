@@ -161,9 +161,16 @@ if [ -e "$SHARE/DEBLOAT-PROBE" ]; then
         /usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Role|Sealed|Capacity Consumed' | head -60
         echo "=== the physical disk list ==="
         /usr/sbin/diskutil list physical 2>&1 | head -20
-        echo "=== can we mount the SYSTEM volume read-only? (find its device first) ==="
-        SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | awk '/\(System\)/{print prev}{prev=$0}' | sed -nE 's#.*disk([0-9]+s[0-9]+).*#/dev/disk\1#p' | head -1)
-        echo "SYSDEV guess: $SYSDEV"
+        echo "=== where is bless? (it is REQUIRED to re-seal after unseal) ==="
+        for b in /usr/bin/bless /usr/sbin/bless /bin/bless /sbin/bless; do ls -l "$b" 2>&1; done
+        /usr/bin/find / -name bless -type f 2>/dev/null | head -5
+        echo "=== the System volume device (Role: System) via plist ==="
+        /usr/sbin/diskutil info -plist disk2s4 2>&1 | head -3
+        # the System volume in the APFS list is disk2s4 on this disk (Role System, Sealed Yes); name it
+        # from the apfs list: the line ABOVE 'Role: System' names its Device Identifier.
+        SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | awk 'BEGIN{IGNORECASE=1} /APFS Volume Disk/{match($0,/disk[0-9]+s[0-9]+/); dev=substr($0,RSTART,RLENGTH)} /Role: *System/{print "/dev/" dev; exit}')
+        echo "SYSDEV(System role): $SYSDEV"
+        echo "=== can we mount the SYSTEM volume read-only? ==="
         /bin/mkdir -p /tmp/debloat-sys 2>&1
         if [ -n "$SYSDEV" ]; then
             /sbin/mount_apfs -o ro "$SYSDEV" /tmp/debloat-sys 2>&1 && echo "MOUNT_RO_OK" || echo "MOUNT_RO_FAIL"

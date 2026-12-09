@@ -1,0 +1,67 @@
+name: macos-14-stepb
+
+# A DEBLOAT EXPERIMENT ON THE PUBLISHED macOS-14 DISK - MEASURE, DO NOT PUBLISH.
+#
+# This boots `macos14diag`, measures how much an aggressive slim-down can recover, performs the SAFE
+# part of it (the parts on the writable Data volume: printers, caches, the installer, the sleepimage,
+# logs), re-measures the host sparse raw, and reports the seal state of /System so we know what the
+# SIP-breaking half would cost. It publishes NOTHING (`out`/`publish` empty -> the stage's
+# worth-publishing and push steps are skipped), so a run cannot overwrite any tag.
+#
+# The question it answers with data: the published 14 is 12.28 GiB zstd. The install leg already
+# deletes the installer/sleepimage/caches before publishing, so how much is left, and is the
+# built-in-app removal (which lives on the SEALED /System volume and needs csrutil authenticated-root
+# disable IN RECOVERY) worth a one-way unseal?
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED macOS disk to survey (base)"
+        default: "macos14diag"
+      disks_repository:
+        default: "easydev-org/easyvm-macos"
+      daemon_image_tag:
+        default: "v0.0.5-rc5"
+      client_image_tag:
+        default: "v0.0.5-raw"
+
+concurrency:
+  group: macos-14-stepb
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  stepb:
+    uses: easydev-org/easyvm/.github/workflows/stage-python.yml@main
+    with:
+      daemon_image_tag: ${{ inputs.daemon_image_tag }}
+      client_image_tag: ${{ inputs.client_image_tag }}
+      group: macos-14-stepb
+      disks_repository: ${{ inputs.disks_repository }}
+      disk_gb: "128"
+      user: vmuser
+      password: admin1
+      stages: |
+        [
+          {
+            "name": "macos-14-stepb",
+            "script": "14/steps/debloat-stepb.py",
+            "assets": {
+              "disk.raw": "${{ inputs.from_tag }}",
+              "boot.img": "macos-firmware-15-boot",
+              "macos.rom": "macos-firmware-15-rom",
+              "macos.vars": "macos-firmware-15-vars",
+              "easyvm-agent-macos-amd64": "macos-asset-easyvm-agent"
+            },
+            "pull": "",
+            "out": "",
+            "publish": "",
+            "seed": "",
+            "timeout": 120
+          }
+        ]
