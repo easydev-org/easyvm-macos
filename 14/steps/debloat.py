@@ -164,8 +164,16 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
   done
   du -sm "$MNT/System/Applications" 2>&1 | tail -1
   echo "===== re-bless a snapshot of the modified system ====="
-  /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --create-snapshot 2>&1; echo "BLESS rc=$?"
-  /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --saveBootDevice info 2>&1 | head -5
+  # MEASURED: `bless --folder … --create-snapshot` fails "Can't use snapshot options without
+  # --bootefi", and `--folder` is unsupported on some Intel targets. The working form (superuser
+  # 1715785, highest-voted answer) is --mount <CoreServices> --setBoot --create-snapshot. Try that
+  # first, then the --bootefi folder form as a fallback.
+  /usr/sbin/bless --mount "$MNT/System/Library/CoreServices" --setBoot --create-snapshot 2>&1; echo "BLESS(mount,setBoot) rc=$?"
+  if [ "$?" -ne 0 ] || ! /usr/sbin/bless --getBoot 2>/dev/null | grep -q "$MNT"; then
+      /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --bootefi --create-snapshot 2>&1; echo "BLESS(folder,bootefi) rc=$?"
+  fi
+  echo "===== what snapshot is now the root snapshot? ====="
+  /usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>&1 | head -20
 else
   echo "NO $MNT/System - mount failed, nothing deleted"
 fi
