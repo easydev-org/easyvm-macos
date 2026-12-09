@@ -351,15 +351,95 @@ async def run(vm, work):
     except Exception:
         pass
 
+    # ---------- ACT D: Recovery drops the OLD sealed snapshot so the freed blocks return ----------
+    log_step("ACT D: boot Recovery to DELETE the old sealed snapshot (the running system cannot)")
+    # re-patch (recovery.dmg was patched once; patch is idempotent-checked inside patch_image, but we
+    # already have the pristine copy - restore then re-patch to be safe across the two Recovery boots)
+    await asyncio.to_thread(shutil.copyfile, pristine, recovery)
+    await asyncio.to_thread(inst.patch_image, str(recovery))
+    await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
+    (share / "DEBLOAT-DROP").write_text("1\n")
+    async with budget(BOOT_BUDGET, "boot Recovery to drop the old snapshot") as step:
+        await inst.safe_launch(vm, disk=str(disk),
+                               args=inst.install_args(str(disk), str(recovery), str(boot_probe),
+                                                       str(rom), str(variables), ninep_dir),
+                               overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    picked = False
+    deadline = asyncio.get_event_loop().time() + 300
+    while asyncio.get_event_loop().time() < deadline:
+        try:
+            fr = await vm.screenshot()
+            arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
+            mean = float(arr.mean())
+            h, w = arr.shape
+            if w >= 1200 and 0.3 < mean < 60.0:
+                sx, sy = w / 1920.0, h / 1080.0
+                await vm.click(int(885 * sx), int(543 * sy))
+                await asyncio.sleep(2)
+                await vm.key("ret")
+                picked = True
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+    if not picked:
+        for _ in range(6):
+            await vm.key("ret")
+            await asyncio.sleep(5)
+    async with budget(UNSEAL_BUDGET, "the drop pass") as step:
+        await inst.wait_for_marker(share, step, "DEBLOAT-DROP-DONE")
+    try:
+        drop = (share / "debloat-drop.txt").read_text(errors="replace")
+    except OSError:
+        drop = ""
+    for line in drop.splitlines():
+        print(line, flush=True)
+    log_step("ACT D DONE: snapshot-drop result above", "")
+    await inst.wait_absent(vm, budget_sec=180)
+    try:
+        await vm.stop()
+    except Exception:
+        pass
+
+    # ---------- ACT E: final boot to prove the dropped-snapshot system still boots + measure ----------
+    log_step("ACT E: final boot after the old snapshot is dropped")
+    async with budget(BOOT_BUDGET, "final boot after drop") as step:
+        await vm.launch(disk=str(disk), args=boot_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+    final_ok = False
+    async with budget(AGENT_BUDGET, "agent after drop") as step:
+        final_ok = await wait_agent(vm, step, work, "ACT E", AGENT_BUDGET)
+    if final_ok:
+        _, e = await exec_sh(vm, ACT_C, 120)
+        for line in e.splitlines():
+            print(line, flush=True)
+        log_step("ACT E PASSED: system still boots after the old snapshot was dropped", "")
+    else:
+        log_step("ACT E FAILED: system no longer boots after dropping the old snapshot", "")
+    try:
+        await vm.agent("/shutdown", body={"mode": "powerdown"}, timeout=30)
+        await asyncio.sleep(5)
+    except Exception:
+        pass
+    try:
+        await vm.stop()
+    except Exception:
+        pass
+
     # ---------- measure ----------
     try:
         import subprocess
         subprocess.run(["fallocate", "--dig-holes", str(disk)], timeout=600, check=False)
         after_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
         log_step("DEBLOAT MEASURE",
-                 "allocated %d -> %d MiB (saved %d MiB, %.2f GiB), boot_ok=%s"
+                 "allocated %d -> %d MiB (saved %d MiB, %.2f GiB), boot_ok=%s final_ok=%s"
                  % (before_mib, after_mib, before_mib - after_mib,
-                    (before_mib - after_mib) / 1024.0, booted))
+                    (before_mib - after_mib) / 1024.0, booted, final_ok))
     except Exception as e:
         log_step("measure failed", str(e)[:120])
 

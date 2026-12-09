@@ -212,6 +212,51 @@ if [ -e "$SHARE/DEBLOAT-UNSEAL" ]; then
     exit 0
 fi
 
+# = DEBLOAT-DROP MODE: DELETE THE OLD SEALED SNAPSHOT SO THE FREED BLOCKS ACTUALLY RETURN ====
+#
+# After ACT B re-blessed a new snapshot and the system booted it, the OLD com.apple.os.update-*
+# snapshot still pins every byte we deleted (APFS snapshots share blocks). Deleting it from the
+# RUNNING system fails "-69863 Insufficient privileges" because it is the sealed boot snapshot there.
+# In RECOVERY it is no longer the booted root, so the delete is permitted. This drops every snapshot
+# EXCEPT the new com.apple.bless one, which is what finally reclaims the space.
+if [ -e "$SHARE/DEBLOAT-DROP" ]; then
+    report "DEBLOAT-DROP-START"
+    n=0
+    while :; do
+        probe=$(diskutil list 2>&1)
+        case "$probe" in *"DiskManagement framework"*|*"DiskArbitration"*|"") n=$((n+1)); [ "$n" -ge 300 ] && break; sleep 2; continue ;; esac
+        break
+    done
+    {
+        echo "=== snapshots BEFORE (all system volumes) ==="
+        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
+            echo "--- /dev/$dev ---"; diskutil apfs listsnapshots "/dev/$dev" 2>&1
+        done
+        echo "=== drop every snapshot that is not a com.apple.bless one ==="
+        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
+            # build "uuid<TAB>name" pairs from listsnapshots
+            diskutil apfs listsnapshots "/dev/$dev" 2>/dev/null | awk '
+                /^\+-- [0-9A-Fa-f-]{36}/ {u=$2}
+                /Name:/ {print u"\t"$2}
+            ' | while IFS="$(printf '\t')" read -r u nm; do
+                case "$nm" in
+                    com.apple.bless*) echo "KEEP $u ($nm)" ;;
+                    *) echo "DROP $u ($nm)"; diskutil apfs deleteSnapshot "/dev/$dev" -uuid "$u" 2>&1 ;;
+                esac
+            done
+        done
+        echo "=== snapshots AFTER ==="
+        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
+            diskutil apfs listsnapshots "/dev/$dev" 2>&1 | head -20
+        done
+    } > "$SHARE/debloat-drop.txt" 2>&1
+    sed -n '1,120p' "$SHARE/debloat-drop.txt" >> "$SHARE/m14.log" 2>/dev/null || :
+    report "DEBLOAT-DROP-DONE"
+    /bin/sync 2>/dev/null || :; /bin/sync 2>/dev/null || :
+    /sbin/shutdown -h now 2>/dev/null || /sbin/halt 2>/dev/null || :
+    exit 0
+fi
+
 say "waiting for startosinstall"
 n=0
 S=""
