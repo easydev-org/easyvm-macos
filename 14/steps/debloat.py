@@ -116,16 +116,38 @@ async def exec_sh(vm, sh, timeout):
 ACT_B = r"""
 echo "===== BEFORE: seal state ====="
 csrutil status 2>&1 | head -1; csrutil authenticated-root status 2>&1 | head -1
-echo "===== System volume device ====="
-SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | awk '/APFS Volume Disk/{match($0,/disk[0-9]+s[0-9]+/); d=substr($0,RSTART,RLENGTH)} /Role: *System/{print "/dev/" d; exit}')
+echo "===== System volume device (robust: the sN whose Role is System) ====="
+/usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Role|Sealed' | head -30
+# the apfs list prints "APFS Volume Disk (Role):   disk2s4 (System)"; take the s-number right before
+# "(System)". awk over the whole line is more robust than tracking the previous line.
+SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+).*\(System\).*#/dev/\1#p' | head -1)
+if [ -z "$SYSDEV" ]; then
+    SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | grep -i '(System)' | sed -nE 's#.*(disk[0-9]+s[0-9]+).*#/dev/\1#p' | head -1)
+fi
+if [ -z "$SYSDEV" ]; then
+    # last resort: the APFS volume whose role is System in diskutil info of each sN
+    for d in /dev/disk*s*; do
+        case "$d" in *s[0-9]) ;; *) continue ;; esac
+        if /usr/sbin/diskutil info "$d" 2>/dev/null | grep -qi 'APFS.*System'; then SYSDEV="$d"; break; fi
+    done
+fi
 echo "SYSDEV=$SYSDEV"
+echo "===== show what the System volume really is ====="
+[ -n "$SYSDEV" ] && /usr/sbin/diskutil info "$SYSDEV" 2>&1 | grep -iE 'Device Node|Volume Name|Mounted|File System|APFS' | head -10
 MNT=/System/Volumes/Update/mnt1
 mkdir -p "$MNT"
-echo "===== try mount variants (nobrowse apfs, then -uw /) ====="
-/sbin/mount -o nobrowse -t apfs "$SYSDEV" "$MNT" 2>&1; echo "V1 nobrowse rc=$?"
-mount | grep mnt1 | head -2
-if ! mount | grep -q mnt1; then
-    /sbin/mount_apfs -o nobrowse -o rw "$SYSDEV" "$MNT" 2>&1; echo "V2 mount_apfs rc=$?"
+echo "===== mount the live System volume read-write at the shadow mount ====="
+if [ -n "$SYSDEV" ]; then
+    # Apple's own update flow mounts the System volume nobrowse; with authenticated-root OFF this
+    # succeeds read-write. Try the canonical forms in order.
+    /sbin/mount -o nobrowse -t apfs "$SYSDEV" "$MNT" 2>&1; echo "mount nobrowse rc=$?"
+    mount | grep mnt1 | head -2
+    if ! mount | grep -q mnt1; then
+        /sbin/mount_apfs -o nobrowse "$SYSDEV" "$MNT" 2>&1; echo "mount_apfs nobrowse rc=$?"
+    fi
+    if ! mount | grep -q mnt1; then
+        /sbin/mount -o nobrowse,rw -t apfs "$SYSDEV" "$MNT" 2>&1; echo "mount nobrowse,rw rc=$?"
+    fi
 fi
 echo "===== is it writable now? ====="
 ( touch "$MNT/.easyvm-wtest" 2>&1 && echo "WRITABLE" && rm -f "$MNT/.easyvm-wtest" ) || echo "NOT_WRITABLE"
@@ -133,8 +155,8 @@ echo "===== audit sizes before delete ====="
 du -sm "$MNT/System/Library/Desktop Pictures" 2>&1 | tail -1
 du -sm "$MNT/System/Library/Templates" 2>&1 | tail -1
 du -sm "$MNT/System/Applications" 2>&1 | tail -1
-echo "===== delete the conservative bloat set ====="
-if [ -d "$MNT/System" ]; then
+echo "===== delete the conservative bloat set (only if the mount is writable) ====="
+if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$MNT/.easyvm-wtest2" ); then
   rm -rf "$MNT/System/Library/Desktop Pictures" 2>&1 && echo "DEL wallpapers" || echo "DEL wallpapers FAILED"
   rm -rf "$MNT/System/Library/Templates" 2>&1 && echo "DEL templates" || echo "DEL templates FAILED"
   for app in Chess Stocks Home TV Music News Podcasts VoiceMemos Books Reminders Contact; do
