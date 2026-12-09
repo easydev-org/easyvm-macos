@@ -131,6 +131,52 @@ find_startosinstall() {
     return 1
 }
 
+# = DEBLOAT-PROBE MODE: CAN THE SYSTEM VOLUME BE UNSEALED AND REMOUNTED WRITABLE? ============
+#
+# THIS MUST RUN *BEFORE* THE startosinstall WAIT. A published, ALREADY-INSTALLED disk's Recovery holds
+# only BaseSystem - there is no `Install macOS*.app`, so find_startosinstall would spin forever and we
+# would never reach the probe. The probe needs no installer: only diskutil (for the System volume) and
+# csrutil/bless/mount_apfs (for the capability answer). So it is answered HERE, gated purely on the
+# marker, and changes nothing.
+if [ -e "$SHARE/DEBLOAT-PROBE" ]; then
+    report "DEBLOAT-PROBE-START"
+    # diskutil is not usable for the first seconds of Recovery (DiskArbitration); wait for it like the
+    # target-disk picker does below.
+    n=0
+    while :; do
+        probe=$(diskutil list 2>&1)
+        case "$probe" in
+            *"DiskManagement framework"*|*"DiskArbitration"*|"") n=$((n+1)); [ "$n" -ge 300 ] && break; sleep 2; continue ;;
+        esac
+        break
+    done
+    {
+        echo "=== csrutil path/usage ==="; ls -l /usr/bin/csrutil 2>&1; /usr/bin/csrutil 2>&1 | head -6
+        echo "=== csrutil authenticated-root status ==="; /usr/bin/csrutil authenticated-root status 2>&1 | head -3
+        echo "=== csrutil status ==="; /usr/bin/csrutil status 2>&1 | head -3
+        echo "=== mount (current) ==="; mount 2>&1 | head -8
+        echo "=== bless path ==="; ls -l /usr/bin/bless 2>&1
+        echo "=== mount_apfs path ==="; ls -l /sbin/mount_apfs /sbin/mount_apfs* 2>&1
+        echo "=== apfs volume list with roles/devices ==="
+        /usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Role|Sealed|Capacity Consumed' | head -60
+        echo "=== the physical disk list ==="
+        /usr/sbin/diskutil list physical 2>&1 | head -20
+        echo "=== can we mount the SYSTEM volume read-only? (find its device first) ==="
+        SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | awk '/\(System\)/{print prev}{prev=$0}' | sed -nE 's#.*disk([0-9]+s[0-9]+).*#/dev/disk\1#p' | head -1)
+        echo "SYSDEV guess: $SYSDEV"
+        /bin/mkdir -p /tmp/debloat-sys 2>&1
+        if [ -n "$SYSDEV" ]; then
+            /sbin/mount_apfs -o ro "$SYSDEV" /tmp/debloat-sys 2>&1 && echo "MOUNT_RO_OK" || echo "MOUNT_RO_FAIL"
+            /bin/ls /tmp/debloat-sys/System 2>&1 | head -8
+            /usr/bin/du -sm "/tmp/debloat-sys/System/Library/Desktop Pictures" 2>&1 | tail -1
+            /usr/sbin/diskutil unmount /tmp/debloat-sys 2>&1 || :
+        fi
+    } > "$SHARE/debloat-probe.txt" 2>&1
+    sed -n '1,240p' "$SHARE/debloat-probe.txt" >> "$SHARE/m14.log" 2>/dev/null || :
+    report "DEBLOAT-PROBE-DONE"
+    exit 0
+fi
+
 say "waiting for startosinstall"
 n=0
 S=""
@@ -242,36 +288,6 @@ while :; do
     sleep 2
 done
 say "target is $DISK"
-
-# = DEBLOAT-PROBE MODE: ANSWER *CAN* THE SYSTEM VOLUME BE UNSEALED AND REMOUNTED WRITABLE? ======
-#
-# Before writing a destructive debloat pass we PROVE, on this Recovery, the three things it needs:
-# csrutil exists and can disable authenticated-root; the System volume can be mounted read-write at
-# the shadow mount; and the APFS group can be re-snapshotted. This PROBE changes nothing.
-if [ -e "$SHARE/DEBLOAT-PROBE" ]; then
-    report "DEBLOAT-PROBE-START"
-    {
-        echo "=== csrutil path/usage ==="; ls -l /usr/bin/csrutil 2>&1; csrutil 2>&1 | head -5
-        echo "=== csrutil authenticated-root status ==="; csrutil authenticated-root status 2>&1 | head -3
-        echo "=== csrutil status ==="; csrutil status 2>&1 | head -3
-        echo "=== mount ==="; mount 2>&1 | head -5
-        echo "=== bless ==="; ls -l /usr/bin/bless 2>&1
-        echo "=== diskutil apfs info of the System volume ==="
-        /usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Role|Sealed'
-        echo "=== can we create the shadow mountpoint and read-only mount the System volume? ==="
-        /bin/mkdir -p /tmp/debloat-sys 2>&1
-        /sbin/mount_apfs -o ro /dev/disk3s4 /tmp/debloat-sys 2>&1 && echo "MOUNT_RO_OK" || echo "MOUNT_RO_FAIL"
-        /bin/ls /tmp/debloat-sys 2>&1 | head -5
-        /usr/bin/du -sm /tmp/debloat-sys/System/Library/Desktop\ Pictures 2>&1 | tail -1
-        /usr/sbin/diskutil unmount /tmp/debloat-sys 2>&1 || :
-        echo "=== the device list (to name the System volume correctly) ==="
-        /usr/sbin/diskutil list 2>&1 | head -40
-    } > "$SHARE/debloat-probe.txt" 2>&1
-    # also dump the same into m14.log in one line so the host sees it without fetching the file
-    sed -n '1,200p' "$SHARE/debloat-probe.txt" >> "$SHARE/m14.log" 2>/dev/null || :
-    report "DEBLOAT-PROBE-DONE"
-    exit 0
-fi
 
 # = FINALIZE MODE: WRITE THE PAYLOAD INTO THE *LIVE* DATA VOLUME AFTER APPLY ============
 #
