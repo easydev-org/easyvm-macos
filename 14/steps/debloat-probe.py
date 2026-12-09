@@ -66,6 +66,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     daemon_work = os.environ.get("EASYVM_DAEMON_WORK") or str(work)
     ninep_dir = daemon_work.rstrip("/") + "/installstate"
 
+    # PATCH THE RECOVERY IMAGE IN A COPY, EXACTLY AS install.py DOES. Without this the recovery is
+    # pristine Apple: it draws its OWN menu and never execs launch.sh, so the DEBLOAT-PROBE branch
+    # never runs and the 9p log stays at 0 bytes (MEASURED: run 48232159581 waited on 0 bytes forever).
+    # Keep the pristine bytes so a diagnostic can still boot the raw image if ever needed.
+    pristine = work / "recovery-pristine.dmg"
+    if not pristine.exists():
+        await asyncio.to_thread(shutil.copyfile, recovery, pristine)
+    log_step("patch the recovery image", "mount installstate (9p) -> %s" % ninep_dir)
+    await asyncio.to_thread(inst.patch_image, str(recovery))
+
     boot_probe = work / "boot-probe.img"
     await asyncio.to_thread(inst.make_picker_boot, boot, boot_probe)
     await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
