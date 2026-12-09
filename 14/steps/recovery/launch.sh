@@ -243,6 +243,36 @@ while :; do
 done
 say "target is $DISK"
 
+# = DEBLOAT-PROBE MODE: ANSWER *CAN* THE SYSTEM VOLUME BE UNSEALED AND REMOUNTED WRITABLE? ======
+#
+# Before writing a destructive debloat pass we PROVE, on this Recovery, the three things it needs:
+# csrutil exists and can disable authenticated-root; the System volume can be mounted read-write at
+# the shadow mount; and the APFS group can be re-snapshotted. This PROBE changes nothing.
+if [ -e "$SHARE/DEBLOAT-PROBE" ]; then
+    report "DEBLOAT-PROBE-START"
+    {
+        echo "=== csrutil path/usage ==="; ls -l /usr/bin/csrutil 2>&1; csrutil 2>&1 | head -5
+        echo "=== csrutil authenticated-root status ==="; csrutil authenticated-root status 2>&1 | head -3
+        echo "=== csrutil status ==="; csrutil status 2>&1 | head -3
+        echo "=== mount ==="; mount 2>&1 | head -5
+        echo "=== bless ==="; ls -l /usr/bin/bless 2>&1
+        echo "=== diskutil apfs info of the System volume ==="
+        /usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Role|Sealed'
+        echo "=== can we create the shadow mountpoint and read-only mount the System volume? ==="
+        /bin/mkdir -p /tmp/debloat-sys 2>&1
+        /sbin/mount_apfs -o ro /dev/disk3s4 /tmp/debloat-sys 2>&1 && echo "MOUNT_RO_OK" || echo "MOUNT_RO_FAIL"
+        /bin/ls /tmp/debloat-sys 2>&1 | head -5
+        /usr/bin/du -sm /tmp/debloat-sys/System/Library/Desktop\ Pictures 2>&1 | tail -1
+        /usr/sbin/diskutil unmount /tmp/debloat-sys 2>&1 || :
+        echo "=== the device list (to name the System volume correctly) ==="
+        /usr/sbin/diskutil list 2>&1 | head -40
+    } > "$SHARE/debloat-probe.txt" 2>&1
+    # also dump the same into m14.log in one line so the host sees it without fetching the file
+    sed -n '1,200p' "$SHARE/debloat-probe.txt" >> "$SHARE/m14.log" 2>/dev/null || :
+    report "DEBLOAT-PROBE-DONE"
+    exit 0
+fi
+
 # = FINALIZE MODE: WRITE THE PAYLOAD INTO THE *LIVE* DATA VOLUME AFTER APPLY ============
 #
 # PROVEN FROM APFS (libfsapfs walk of the applied disk): after Apple's installer APPLIES the OS on
