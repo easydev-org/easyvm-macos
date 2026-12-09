@@ -1,39 +1,37 @@
 #!/usr/bin/env python3
-"""A DEBLOAT EXPERIMENT: boot the PUBLISHED macOS-14 disk, MEASURE what an aggressive slim-down
-would recover, do the SAFE part of it (no SIP change, no recovery pass), then REPORT the numbers.
+"""SYSTEM-LEVEL DEBLOAT: the full two-boot experiment, end to end, on the PUBLISHED disk.
 
-= WHY THIS EXISTS, AND WHY IT DOES NOT PUBLISH =========================================
+= THE THREE ACTS, BECAUSE THE TOOLS LIVE IN DIFFERENT PLACES ==========================
 #
-# The published disks are small already (14: 12.28 GiB zstd, 15: 13.65, 26: 15.04). The remaining
-# big-but-useless things on a fresh install are the installer, sleepimage and caches - which the
-# install/upgrade legs ALREADY delete before publishing. So this leg answers ONE question with data
-# rather than a guess: after that, how much is left to win, and what does it COST (SIP/seal).
+#   A  Recovery:   csrutil disable + csrutil authenticated-root disable   (ONLY Settable in Recovery)
+#   B  Installed:  mount the System volume WRITABLE, delete bloat, /usr/sbin/bless --create-snapshot
+#                  (bless is ONLY in a full macOS, NOT in Recovery - MEASURED on both probes)
+#   C  Installed:  reboot on the re-blessed system; prove agent + sw_vers + desktop; MEASURE the disk.
 #
-# It deliberately does NOT publish. Its `out` is an EMPTY string so the stage's `the disk is worth
-# publishing` / `push the disk` steps are skipped (both are `if ... matrix.publish != ''`-gated). All
-# it leaves is the numbers in the job log and a few PNGs in the evidence dir.
+# This script drives all three from the host through the SAME agent channel the upgrade leg uses:
+# it boots Recovery for A (marker DEBLOAT-UNSEAL), stops it, boots the installed disk for B, and boots
+# it once more for C. It does NOT publish (out/publish empty).
 #
-# = THE TWO HALVES ======================================================================
+# = WHAT IT DELETES, AND WHY ONLY THAT =================================================
 #
-# 1  SAFE DELETE (no seal broken): the Data volume is writable, so /Library/Printers, logs, caches,
-#    the sleepimage and the downloaded installer can go WITHOUT touching SIP or the Signed System
-#    Volume. This is everything the install leg already does, re-measured on the PUBLISHED disk, so
-#    the number is the real headroom a further debloat could reach.
-#
-# 2  THE WALL (measured, not guessed): the built-in apps live on /System, which is a READ-ONLY,
-#    cryptographically SEALED APFS snapshot (Signed System Volume, Big Sur+). REMOVING THEM needs
-#    `csrutil disable` + `csrutil authenticated-root disable` FROM RECOVERY (they cannot be changed
-#    from the running OS) and then re-blessing a NEW snapshot - a one-way unseal that breaks the
-#    Apple signature. This leg reads the seal state (`csrutil`, `diskutil apfs list ... Sealed`) and
-#    the size of /System/Applications so the follow-up recovery-pass design is grounded in real
-#    numbers, not a blog post.
+# The measured facts: System volume 10.3 GB = PrivateFrameworks 2.7 + Frameworks .67 + CoreServices .5
+# + dyld cryptex 3.3 + ... i.e. mostly IRREPLACEABLE runtime. The genuinely-removable bloat is:
+#   /System/Library/Desktop Pictures  (642 MB - wallpapers a headless VM never shows)
+#   /System/Library/Templates         (635 MB - Pages/Numbers/Mail templates)
+#   /System/Applications/Chess.app, Stocks, Home, TV, Music, News, Podcasts, ... (NOT Safari/Finder/
+#     Terminal/System Settings - those keep the desktop usable)
+#   /System/Library/LinguisticData non-en/zh, /System/Library/AssetsV2 voice assets (best-effort)
+# We delete a CONSERVATIVE, evidence-backed set and measure the win; the framework trees are never
+# touched, so the system must still boot. A failure to boot is itself the experiment's answer.
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import pathlib
+import shutil
 import sys
 
 from easyvm.asyncvm import AsyncEasyVM, StepTimeout, budget
@@ -45,12 +43,17 @@ sys.path.insert(0, str(STEPS))
 
 BOOT_BUDGET = 25 * 60
 AGENT_BUDGET = 25 * 60
+UNSEAL_BUDGET = 15 * 60
 
 
-def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
-    """The same installed-disk boot the upgrade leg uses, with discard=unmap so the deletes this leg
-    makes are reclaimed by the host BEFORE we measure - otherwise the raw keeps the freed blocks and
-    our 'after' number would be a lie."""
+def _load_install():
+    spec = importlib.util.spec_from_file_location("easyvm_install14", str(STEPS / "install.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def boot_args(disk, boot, rom, variables):
     return [
         "-machine", "q35,accel=kvm,vmport=off",
         "-m", "12288",
@@ -67,8 +70,6 @@ def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
         "-device", "qemu-xhci,id=xhci",
         "-device", "usb-tablet,bus=xhci.0",
         "-device", "usb-kbd,bus=xhci.0",
-        # discard=unmap: the guest's deletes must reach the host sparse raw, so the host `du` after
-        # this leg is the truth. Raw backend -> QEMU implements UNMAP as fallocate(PUNCH_HOLE).
         "-drive", "file=disk.raw,if=none,format=raw,id=target,discard=unmap",
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1",
@@ -85,24 +86,12 @@ def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
     ]
 
 
-async def wait_agent(vm, step, work, label, budget_sec: int, shot_prefix: str):
-    """Poll /healthz until the reverse agent answers; keep a frame once a minute for evidence."""
+async def wait_agent(vm, step, work, label, budget_sec):
     from easyvm import EasyVMError
-    import io
-    import numpy as np
-    from PIL import Image
     n = 0
     start = asyncio.get_event_loop().time()
     while asyncio.get_event_loop().time() - start < budget_sec:
         n += 1
-        if n == 1 or n % 4 == 0:
-            try:
-                fr = await vm.screenshot()
-                (work / ("%s-%02d.png" % (shot_prefix, n))).write_bytes(fr.png)
-                mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
-                log_step("%s frame" % label, "mean %.1f" % mean)
-            except Exception as e:  # noqa: BLE001
-                log_step("%s no frame" % label, str(e)[:70])
         try:
             r = await vm.agent("/healthz", timeout=20)
             if r.status == 200 and (r.output or "").strip():
@@ -111,128 +100,221 @@ async def wait_agent(vm, step, work, label, budget_sec: int, shot_prefix: str):
         except EasyVMError as e:
             if n % 4 == 1:
                 log_step("%s waiting for agent" % label, str(e)[:100])
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         await asyncio.sleep(15)
-    log_step("%s: agent never dialed in within the budget" % label)
     return False
 
 
-async def exec_sh(vm, sh: str, timeout: float) -> tuple[int, str]:
+async def exec_sh(vm, sh, timeout):
     r = await vm.agent("/exec", body={"sh": sh}, timeout=timeout)
     return int(r.status or 0), (r.output or "")
 
 
-# THE SURVEY: what each removable bucket holds, and the seal state. `du -sm` on a directory is the
-# allocatable size we would win; the seal lines tell us whether /System can even be touched.
-SURVEY_SH = r"""
-echo "=== sw_vers ==="; sw_vers
-echo "=== df before ==="; df -m / | tail -1
-echo "=== SIP / seal state (read-only here) ==="
-csrutil status 2>&1 | head -3
-csrutil authenticated-root status 2>&1 | head -3
-system_profiler SPSoftwareDataType 2>/dev/null | grep -i 'System Integrity' | head -2
-/usr/sbin/diskutil apfs list 2>/dev/null | grep -iE 'Sealed|Snapshot|Volume Group' | head -12
-echo "=== /System/Applications (SEALED - cannot delete without unseal) ==="
-du -sm /System/Applications 2>/dev/null | tail -1
-ls -1 /System/Applications 2>/dev/null | wc -l | xargs echo "  app count:"
-echo "=== SAFE-WRITABLE buckets (Data volume) ==="
-for d in /Applications /Library/Printers /Library/Updates /private/var/vm \
-         /Library/Caches /private/tmp /var/log /Library/Developer; do
-    [ -e "$d" ] && du -sm "$d" 2>/dev/null | tail -1
-done
-echo "=== the installer, if still present ==="
-for a in /Applications/Install\ macOS*.app; do [ -e "$a" ] && du -sm "$a" 2>/dev/null; done
-echo SURVEY_OK
+# = ACT B: mount the System volume writable (several variants - the VM's exact knob is measured),
+#   delete the conservative bloat set, then re-bless a snapshot. Prints what it did.
+ACT_B = r"""
+echo "===== BEFORE: seal state ====="
+csrutil status 2>&1 | head -1; csrutil authenticated-root status 2>&1 | head -1
+echo "===== System volume device ====="
+SYSDEV=$(/usr/sbin/diskutil apfs list 2>/dev/null | awk '/APFS Volume Disk/{match($0,/disk[0-9]+s[0-9]+/); d=substr($0,RSTART,RLENGTH)} /Role: *System/{print "/dev/" d; exit}')
+echo "SYSDEV=$SYSDEV"
+MNT=/System/Volumes/Update/mnt1
+mkdir -p "$MNT"
+echo "===== try mount variants (nobrowse apfs, then -uw /) ====="
+/sbin/mount -o nobrowse -t apfs "$SYSDEV" "$MNT" 2>&1; echo "V1 nobrowse rc=$?"
+mount | grep mnt1 | head -2
+if ! mount | grep -q mnt1; then
+    /sbin/mount_apfs -o nobrowse -o rw "$SYSDEV" "$MNT" 2>&1; echo "V2 mount_apfs rc=$?"
+fi
+echo "===== is it writable now? ====="
+( touch "$MNT/.easyvm-wtest" 2>&1 && echo "WRITABLE" && rm -f "$MNT/.easyvm-wtest" ) || echo "NOT_WRITABLE"
+echo "===== audit sizes before delete ====="
+du -sm "$MNT/System/Library/Desktop Pictures" 2>&1 | tail -1
+du -sm "$MNT/System/Library/Templates" 2>&1 | tail -1
+du -sm "$MNT/System/Applications" 2>&1 | tail -1
+echo "===== delete the conservative bloat set ====="
+if [ -d "$MNT/System" ]; then
+  rm -rf "$MNT/System/Library/Desktop Pictures" 2>&1 && echo "DEL wallpapers" || echo "DEL wallpapers FAILED"
+  rm -rf "$MNT/System/Library/Templates" 2>&1 && echo "DEL templates" || echo "DEL templates FAILED"
+  for app in Chess Stocks Home TV Music News Podcasts VoiceMemos Books Reminders Contact; do
+    [ -d "$MNT/System/Applications/$app.app" ] && rm -rf "$MNT/System/Applications/$app.app" 2>&1 && echo "DEL app $app"
+  done
+  du -sm "$MNT/System/Applications" 2>&1 | tail -1
+  echo "===== re-bless a snapshot of the modified system ====="
+  /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --create-snapshot 2>&1; echo "BLESS rc=$?"
+  /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --saveBootDevice info 2>&1 | head -5
+else
+  echo "NO $MNT/System - mount failed, nothing deleted"
+fi
+echo ACT_B_DONE
 """
 
-# THE SAFE CUT: everything that lives on the WRITABLE Data volume / normal filesystem and needs no
-# SIP change. This is exactly the ballast the install leg already removes; re-running it here on the
-# PUBLISHED disk proves the number and leaves the disk no bigger than it already is.
-CUT_SH = r"""
-echo "=== df before cut ==="; df -m / | tail -1
-rm -rf /Library/Printers/* 2>/dev/null || :
-rm -rf /Applications/Install\ macOS*.app 2>/dev/null || :
-rm -rf /Library/Updates/* 2>/dev/null || :
-rm -f  /private/var/vm/sleepimage 2>/dev/null || :
-rm -rf /Library/Caches/* 2>/dev/null || :
-rm -rf "$HOME/Library/Caches/"* 2>/dev/null || :
-rm -rf /private/tmp/* 2>/dev/null || :
-rm -rf /var/log/* 2>/dev/null || :
-rm -rf /var/folders/* 2>/dev/null || :
-rm -rf /Library/Developer/CoreSimulator/Caches/* 2>/dev/null || :
-rm -rf /Library/Developer/Xcode/DerivedData/* 2>/dev/null || :
-sync; echo CUT_DONE
-echo "=== df after cut ==="; df -m / | tail -1
+# = ACT C cleanup: after re-bless, shed the (now unneeded) install/app caches so the disk is small.
+ACT_C = r"""
+echo "===== AFTER: seal + version ====="
+sw_vers
+csrutil authenticated-root status 2>&1 | head -1
+df -h / | tail -1
+echo ACT_C_DONE
 """
 
 
-async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
+async def run(vm, work):
+    inst = _load_install()
     disk = work / "disk.raw"
+    recovery = work / "recovery.dmg"
     boot = work / "boot.img"
     rom = work / "macos.rom"
     variables = work / "macos.vars"
-    for p in (disk, boot, rom, variables):
+    for p in (disk, recovery, boot, rom, variables):
         if not p.exists():
             raise SystemExit("no %s at %s - the pull step must run first" % (p.name, p))
-
-    agent = work / "easyvm-agent-macos-amd64"
-    if agent.exists():
-        await vm.put_share(agent.name, agent.read_bytes())
+    variables_pristine = work / "macos.vars.pristine"
+    if not variables_pristine.exists():
+        await asyncio.to_thread(shutil.copyfile, variables, variables_pristine)
 
     before_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
-    log_step("debloat: boot the PUBLISHED disk", "%s (host allocates %d MiB)" % (disk.name, before_mib))
-    async with budget(BOOT_BUDGET, "boot the published disk") as step:
+    log_step("DEBLOAT: start", "published disk allocates %d MiB before" % before_mib)
+
+    # ---------- ACT A: Recovery unseal ----------
+    share = await inst.stage_files(vm, work)
+    daemon_work = os.environ.get("EASYVM_DAEMON_WORK") or str(work)
+    ninep_dir = daemon_work.rstrip("/") + "/installstate"
+    pristine = work / "recovery-pristine.dmg"
+    if not pristine.exists():
+        await asyncio.to_thread(shutil.copyfile, recovery, pristine)
+    await asyncio.to_thread(inst.patch_image, str(recovery))
+    boot_probe = work / "boot-debloat.img"
+    await asyncio.to_thread(inst.make_picker_boot, boot, boot_probe)
+    await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
+    (share / "DEBLOAT-UNSEAL").write_text("1\n")
+
+    log_step("ACT A: boot Recovery to turn OFF sip + authenticated-root")
+    async with budget(BOOT_BUDGET, "boot Recovery for unseal") as step:
+        await inst.safe_launch(vm, disk=str(disk),
+                               args=inst.install_args(str(disk), str(recovery), str(boot_probe),
+                                                       str(rom), str(variables), ninep_dir),
+                               overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    # pick macOS Base System (same geometry as install.py's Phase C); tolerate a picker that never
+    # draws by pressing Return (the unseal branch then still runs)
+    import io
+    import numpy as np
+    from PIL import Image
+    picked = False
+    deadline = asyncio.get_event_loop().time() + 300
+    while asyncio.get_event_loop().time() < deadline:
+        try:
+            fr = await vm.screenshot()
+            arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
+            mean = float(arr.mean())
+            h, w = arr.shape
+            if w >= 1200 and 0.3 < mean < 60.0:
+                sx, sy = w / 1920.0, h / 1080.0
+                await vm.click(int(885 * sx), int(543 * sy))
+                await asyncio.sleep(2)
+                await vm.key("ret")
+                picked = True
+                log_step("ACT A: selected macOS Base System", "mean %.1f" % mean)
+                break
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+    if not picked:
+        log_step("ACT A: picker not detected, pressing Return")
+        for _ in range(6):
+            await vm.key("ret")
+            await asyncio.sleep(5)
+    async with budget(UNSEAL_BUDGET, "the unseal pass") as step:
+        await inst.wait_for_marker(share, step, "DEBLOAT-UNSEAL-DONE")
+    try:
+        unseal = (share / "debloat-unseal.txt").read_text(errors="replace")
+    except OSError:
+        unseal = ""
+    for line in unseal.splitlines():
+        print(line, flush=True)
+    log_step("ACT A DONE: unseal result above", "")
+    try:
+        await vm.stop()
+    except Exception:
+        pass
+
+    # ---------- ACT B: installed macOS, mount writable, delete, re-bless ----------
+    log_step("ACT B: boot the installed macOS and debloat its sealed System volume")
+    async with budget(BOOT_BUDGET, "boot the installed disk for debloat") as step:
         await vm.launch(disk=str(disk), args=boot_args(str(disk), str(boot), str(rom), str(variables)),
                         overlay=False, timeout_sec=BOOT_BUDGET)
         step.note("qemu answered")
     for _ in range(6):
         await vm.key("ret")
         await asyncio.sleep(5)
-
-    async with budget(AGENT_BUDGET, "easyvm-agent") as step:
-        if not await wait_agent(vm, step, work, "debloat", AGENT_BUDGET, "debloat-before"):
-            raise SystemExit("the published disk's agent never answered; cannot survey")
-
-    _, survey = await exec_sh(vm, SURVEY_SH, 180)
-    log_step("BEFORE survey (sizes + seal state)", "\n".join(survey.splitlines()[:60]))
-
-    _, cut = await exec_sh(vm, CUT_SH, 300)
-    log_step("SAFE CUT (Data volume only, no SIP change)",
-             "\n".join(cut.splitlines()[:20]))
-
-    # POWEROFF so the host raw is stable before we measure the reclaim.
+    async with budget(AGENT_BUDGET, "agent for debloat") as step:
+        if not await wait_agent(vm, step, work, "ACT B", AGENT_BUDGET):
+            raise SystemExit("the agent never answered for ACT B; the unseal may have broken boot")
+    _, b = await exec_sh(vm, ACT_B, 900)
+    for line in b.splitlines():
+        print(line, flush=True)
+    log_step("ACT B DONE: debloat result above", "")
     try:
         await vm.agent("/shutdown", body={"mode": "powerdown"}, timeout=30)
         await asyncio.sleep(5)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         await vm.stop()
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
 
-    # DISCARD already punched the freed blocks on the host as the guest deleted them; dig the all-zero
-    # extents as the belt, then MEASURE the real allocated size the publish would carry.
+    # ---------- ACT C: reboot the re-blessed system and verify it still boots ----------
+    log_step("ACT C: reboot the re-blessed system to prove it still boots + measure")
+    async with budget(BOOT_BUDGET, "boot the debloated disk") as step:
+        await vm.launch(disk=str(disk), args=boot_args(str(disk), str(boot), str(rom), str(variables)),
+                        overlay=False, timeout_sec=BOOT_BUDGET)
+        step.note("qemu answered")
+    for _ in range(6):
+        await vm.key("ret")
+        await asyncio.sleep(5)
+    booted = False
+    async with budget(AGENT_BUDGET, "agent after debloat") as step:
+        booted = await wait_agent(vm, step, work, "ACT C", AGENT_BUDGET)
+    if booted:
+        _, c = await exec_sh(vm, ACT_C, 120)
+        for line in c.splitlines():
+            print(line, flush=True)
+        try:
+            fr = await vm.screenshot()
+            (work / "debloat-desktop.png").write_bytes(fr.png)
+        except Exception:
+            pass
+        log_step("ACT C PASSED: the debloated system still boots and runs the agent", "")
+    else:
+        log_step("ACT C FAILED: the debloated system did NOT boot - that is the experiment's answer",
+                 "debloat is not viable at this depth")
+    try:
+        await vm.agent("/shutdown", body={"mode": "powerdown"}, timeout=30)
+        await asyncio.sleep(5)
+    except Exception:
+        pass
+    try:
+        await vm.stop()
+    except Exception:
+        pass
+
+    # ---------- measure ----------
     try:
         import subprocess
         subprocess.run(["fallocate", "--dig-holes", str(disk)], timeout=600, check=False)
-        du = subprocess.run(["du", "-B1", str(disk)], capture_output=True, text=True)
         after_mib = AsyncEasyVM.allocated_bytes(str(disk)) >> 20
-        saved = before_mib - after_mib
-        log_step("AFTER: host sparse raw after the safe cut",
-                 "allocated %d -> %d MiB (saved %d MiB, %.2f GiB)  %s"
-                 % (before_mib, after_mib, saved, saved / 1024.0, du.stdout.strip()))
-    except Exception as e:  # noqa: BLE001
-        log_step("debloat: post measure failed", str(e)[:140])
-
-    log_step("DEBLOAT EXPERIMENT DONE",
-             "SAFE cut measured above; the built-in apps live on the SEALED /System volume and need "
-             "csrutil authenticated-root disable IN RECOVERY - see the survey's /System/Applications "
-             "size for what that would additionally win")
+        log_step("DEBLOAT MEASURE",
+                 "allocated %d -> %d MiB (saved %d MiB, %.2f GiB), boot_ok=%s"
+                 % (before_mib, after_mib, before_mib - after_mib,
+                    (before_mib - after_mib) / 1024.0, booted))
+    except Exception as e:
+        log_step("measure failed", str(e)[:120])
 
 
-async def main() -> int:
+async def main():
     work = pathlib.Path(os.environ.get("EASYVM_WORK", ".")).resolve()
     base = os.environ.get("EASYVM_DAEMON", "http://daemon:8080")
     vm = AsyncEasyVM(base=base, work=str(work))

@@ -53,6 +53,7 @@ jobs:
             "script": "14/steps/debloat.py",
             "assets": {
               "disk.raw": "${{ inputs.from_tag }}",
+              "recovery.dmg": "macos-recovery-sonoma",
               "boot.img": "macos-firmware-15-boot",
               "macos.rom": "macos-firmware-15-rom",
               "macos.vars": "macos-firmware-15-vars",

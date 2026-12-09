@@ -184,6 +184,28 @@ if [ -e "$SHARE/DEBLOAT-PROBE" ]; then
     exit 0
 fi
 
+# = DEBLOAT-UNSEAL MODE: STEP A OF THE SYSTEM-LEVEL DEBLOAT ==================================
+#
+# Turn OFF the two protections that make the SEALED System volume read-only, so the FOLLOWING boot
+# (the installed macOS, running the agent as root) can mount that volume writable, delete the
+# bloatware, and re-bless a snapshot. `authenticated-root disable` can ONLY be set here (Recovery);
+# `bless --create-snapshot` can ONLY be run from the booted macOS (it is absent in Recovery). So the
+# experiment is necessarily TWO boots, and this is the first. It changes only the SIP/root config,
+# never a file on disk.
+if [ -e "$SHARE/DEBLOAT-UNSEAL" ]; then
+    report "DEBLOAT-UNSEAL-START"
+    {
+        echo "=== before ==="; /usr/bin/csrutil status 2>&1; /usr/bin/csrutil authenticated-root status 2>&1
+        /usr/bin/csrutil disable 2>&1
+        /usr/bin/csrutil authenticated-root disable 2>&1
+        echo "=== after ==="; /usr/bin/csrutil status 2>&1; /usr/bin/csrutil authenticated-root status 2>&1
+    } > "$SHARE/debloat-unseal.txt" 2>&1
+    sed -n '1,40p' "$SHARE/debloat-unseal.txt" >> "$SHARE/m14.log" 2>/dev/null || :
+    report "DEBLOAT-UNSEAL-DONE"
+    /bin/sync 2>/dev/null || :
+    exit 0
+fi
+
 say "waiting for startosinstall"
 n=0
 S=""
