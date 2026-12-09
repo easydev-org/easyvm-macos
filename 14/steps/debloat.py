@@ -265,6 +265,10 @@ async def run(vm, work):
     for line in unseal.splitlines():
         print(line, flush=True)
     log_step("ACT A DONE: unseal result above", "")
+    # DO NOT hard-kill qemu here: the unseal branch already ran `shutdown -h now` from inside Recovery
+    # so the Preboot boot-flag write FLUSHES. Wait for the daemon to report the machine gone, which
+    # proves it powered off cleanly (a kill would risk the very lost write we are avoiding).
+    await inst.wait_absent(vm, budget_sec=180)
     try:
         await vm.stop()
     except Exception:

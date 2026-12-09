@@ -202,7 +202,13 @@ if [ -e "$SHARE/DEBLOAT-UNSEAL" ]; then
     } > "$SHARE/debloat-unseal.txt" 2>&1
     sed -n '1,40p' "$SHARE/debloat-unseal.txt" >> "$SHARE/m14.log" 2>/dev/null || :
     report "DEBLOAT-UNSEAL-DONE"
-    /bin/sync 2>/dev/null || :
+    # FLUSH HARD, THEN POWER OFF FROM INSIDE: `csrutil authenticated-root disable` writes the boot
+    # flag into the Preboot volume, and a host-side kill of qemu can drop those APFS writes - MEASURED:
+    # the change reported success in-session but the NEXT boot still read 'Authenticated Root: enabled',
+    # which is exactly what makes `bless --create-snapshot` fail "Operation not permitted". So sync
+    # repeatedly and let RECOVERY shut itself down cleanly; the host then boots ACT B on flushed disk.
+    /bin/sync 2>/dev/null || :; /bin/sync 2>/dev/null || :; sleep 2; /bin/sync 2>/dev/null || :
+    /sbin/shutdown -h now 2>/dev/null || /sbin/halt 2>/dev/null || :
     exit 0
 fi
 
