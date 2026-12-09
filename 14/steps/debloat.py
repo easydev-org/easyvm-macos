@@ -174,6 +174,21 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
   fi
   echo "===== what snapshot is now the root snapshot? ====="
   /usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>&1 | head -20
+  echo "===== RETAG the new bless snapshot as the bootable one (the real fix for the undeletable old one) ====="
+  # The old com.apple.os.update snapshot is the one the System volume's Snapshot: field points at, so
+  # macOS refuses to delete it (running OS: -69863 insufficient privileges; Recovery: hangs). THE FIX
+  # (gist psymonryan, forum-confirmed): retag the snapshot you WANT to boot with apfs_systemsnapshot
+  # -r <name> -v <vol>. Once boot points at the new bless snapshot, the old update snapshot is a plain
+  # snapshot and deleteSnapshot succeeds. The retag needs the System volume mounted rw (it is, at $MNT).
+  T=/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot
+  NEWNAME=$(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | sed -nE 's/^[[:space:]]*Name:[[:space:]]*(com\.apple\.bless\..*)$/\1/p' | head -1)
+  echo "NEWNAME=$NEWNAME"
+  if [ -n "$NEWNAME" ] && [ -x "$T" ]; then
+      timeout 120 "$T" -r "$NEWNAME" -v "$MNT" 2>&1; echo "retag rc=$?"
+      echo "--- tagged-boot list ---"; timeout 60 "$T" -l 2>&1 | head -10 || :
+  else
+      echo "no bless snapshot or no tool: NEWNAME=[$NEWNAME] tool=[$T]"
+  fi
   echo "===== DROP THE OLD SNAPSHOTS: their blocks keep the deleted bytes alive ====="
   # APFS snapshots SHARE blocks: deleting a file while an older snapshot still references it frees
   # NOTHING. The new bless snapshot is the boot target; the OLD com.apple.os.update-* snapshot still
@@ -185,7 +200,7 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
       nm=$(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | awk -v u="$u" '$0 ~ u {f=1} f && /Name:/ {print $2; exit}')
       case "$nm" in
           com.apple.bless*) KEEP="$u"; echo "keep bless snapshot $u ($nm)" ;;
-          *) echo "delete old snapshot $u ($nm)"; /usr/sbin/diskutil apfs deleteSnapshot "$SYSDEV" -uuid "$u" 2>&1 ;;
+          *) echo "delete old snapshot $u ($nm)"; timeout 180 /usr/sbin/diskutil apfs deleteSnapshot "$SYSDEV" -uuid "$u" 2>&1; echo "delete rc=$?" ;;
       esac
   done
   echo "kept=$KEEP"
@@ -351,65 +366,9 @@ async def run(vm, work):
     except Exception:
         pass
 
-    # ---------- ACT D: Recovery drops the OLD sealed snapshot so the freed blocks return ----------
-    log_step("ACT D: boot Recovery to DELETE the old sealed snapshot (the running system cannot)")
-    # re-patch (recovery.dmg was patched once; patch is idempotent-checked inside patch_image, but we
-    # already have the pristine copy - restore then re-patch to be safe across the two Recovery boots)
-    await asyncio.to_thread(shutil.copyfile, pristine, recovery)
-    await asyncio.to_thread(inst.patch_image, str(recovery))
-    await asyncio.to_thread(shutil.copyfile, variables_pristine, variables)
-    (share / "DEBLOAT-DROP").write_text("1\n")
-    async with budget(BOOT_BUDGET, "boot Recovery to drop the old snapshot") as step:
-        await inst.safe_launch(vm, disk=str(disk),
-                               args=inst.install_args(str(disk), str(recovery), str(boot_probe),
-                                                       str(rom), str(variables), ninep_dir),
-                               overlay=False, timeout_sec=BOOT_BUDGET)
-        step.note("qemu answered")
-    picked = False
-    deadline = asyncio.get_event_loop().time() + 300
-    while asyncio.get_event_loop().time() < deadline:
-        try:
-            fr = await vm.screenshot()
-            arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
-            mean = float(arr.mean())
-            h, w = arr.shape
-            if w >= 1200 and 0.3 < mean < 60.0:
-                sx, sy = w / 1920.0, h / 1080.0
-                await vm.click(int(885 * sx), int(543 * sy))
-                await asyncio.sleep(2)
-                await vm.key("ret")
-                picked = True
-                break
-        except Exception:
-            pass
-        await asyncio.sleep(3)
-    if not picked:
-        for _ in range(6):
-            await vm.key("ret")
-            await asyncio.sleep(5)
-    # ACT D must not sink the whole run: if the drop does not finish in time, dump whatever the guest
-    # wrote and STILL do ACT E (final boot + measure) so we learn whether the system survives.
-    drop_timed_out = False
-    try:
-        async with budget(10 * 60, "the drop pass") as step:
-            await inst.wait_for_marker(share, step, "DEBLOAT-DROP-DONE")
-    except StepTimeout:
-        drop_timed_out = True
-        log_step("ACT D: drop pass timed out - reading partial output and continuing", "")
-    try:
-        drop = (share / "debloat-drop.txt").read_text(errors="replace")
-    except OSError:
-        drop = ""
-    for line in drop.splitlines():
-        print(line, flush=True)
-    log_step("ACT D DONE: snapshot-drop result above", "timed_out=%s" % drop_timed_out)
-    await inst.wait_absent(vm, budget_sec=180)
-    try:
-        await vm.stop()
-    except Exception:
-        pass
-
-    # ---------- ACT E: final boot to prove the dropped-snapshot system still boots + measure ----------
+    # ---------- ACT E: final boot to prove the post-retag system still boots + measure ----------
+    # (the old-snapshot drop happens INSIDE ACT B, in the running system, via apfs_systemsnapshot -r
+    # to retag the new bless snapshot as boot - so there is no separate Recovery ACT D).
     log_step("ACT E: final boot after the old snapshot is dropped")
     async with budget(BOOT_BUDGET, "final boot after drop") as step:
         await vm.launch(disk=str(disk), args=boot_args(str(disk), str(boot), str(rom), str(variables)),
