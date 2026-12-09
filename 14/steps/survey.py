@@ -89,34 +89,26 @@ async def exec_sh(vm, sh, timeout):
 # DEPTH-BOUNDED du PER BUCKET, so one bad dir cannot hang the survey. Each prints "<size>\t<path>".
 SURVEY = r"""
 echo "===== OS ====="; sw_vers; uname -m
-echo "===== df (all volumes) ====="; df -m | grep -E 'Filesystem|/System/Volumes|/dev/disk'
-echo "===== apfs volumes: role + capacity consumed ====="
-/usr/sbin/diskutil apfs list 2>/dev/null | grep -iE 'APFS Volume|Role|Capacity|Volume Name|Sealed:' | head -80
-echo "===== System volume: /System one level ====="
-for d in /System/*; do timeout 60 du -sm "$d" 2>/dev/null | tail -1; done | sort -rn | head -20
-echo "===== /System/Library one level (the big one) ====="
-for d in /System/Library/*; do timeout 60 du -sm "$d" 2>/dev/null | tail -1; done | sort -rn | head -25
-echo "===== /System/Library/PrivateFrameworks count+size ====="
-timeout 120 du -sm /System/Library/PrivateFrameworks 2>/dev/null | tail -1
-echo "===== /System/Library/Frameworks ====="
-timeout 120 du -sm /System/Library/Frameworks 2>/dev/null | tail -1
-echo "===== dyld shared cache (Preboot cryptex, 11.3+) ====="
-timeout 120 du -sm /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld 2>/dev/null | tail -1
-timeout 60 du -sm /System/Library/dyld 2>/dev/null | tail -1
-echo "===== iOS app support ====="
-timeout 120 du -sm /System/iOSSupport 2>/dev/null | tail -1
-echo "===== assets (voices/dictation) ====="
-timeout 120 du -sm /System/Library/AssetsV2 2>/dev/null | tail -1
-echo "===== /usr one level ====="
-for d in /usr/*; do timeout 60 du -sm "$d" 2>/dev/null | tail -1; done | sort -rn | head -12
-echo "===== Preboot / Caches total ====="
-timeout 120 du -sm /System/Volumes/Preboot 2>/dev/null | tail -1
-echo "===== Data volume: top level ====="
-for d in /System/Volumes/Data/*; do timeout 90 du -sm "$d" 2>/dev/null | tail -1; done | sort -rn | head -20
-echo "===== biggest Data subdirs worth naming ====="
-for d in /System/Volumes/Data/Library /System/Volumes/Data/private /System/Volumes/Data/Users /System/Volumes/Data/Applications; do timeout 120 du -sm "$d" 2>/dev/null | tail -1; done
-echo "===== whole-disk du (allocated truth) ====="
-timeout 200 du -smx / 2>/dev/null | tail -1
+echo "===== df (all volumes) ====="; df -m | grep -E 'Filesystem|/dev/disk'
+echo "===== apfs volumes consumed ====="
+/usr/sbin/diskutil apfs list 2>&1 | grep -iE 'APFS Volume Disk|Capacity Consumed|Sealed:' | head -60
+echo "===== can we even read /System? ====="
+ls -ld /System /System/Library 2>&1
+du -sh /System/Library/Frameworks 2>&1 | tail -3
+echo "===== /System/Library one level (du, stderr shown) ====="
+for d in /System/Library/*; do s=$(du -sm "$d" 2>&1 | tail -1); echo "$s"; done | sort -rn | head -30
+echo "===== /System top one level ====="
+for d in /System/*; do s=$(du -sm "$d" 2>&1 | tail -1); echo "$s"; done | sort -rn | head -20
+echo "===== Preboot cryptex dyld ====="
+du -sm /System/Volumes/Preboot/Cryptexes 2>&1 | tail -2
+echo "===== iOSSupport / AssetsV2 ====="
+du -sm /System/iOSSupport 2>&1 | tail -2
+du -sm /System/Library/AssetsV2 2>&1 | tail -2
+echo "===== Recovery volume contents (1.2GB - what is it?) ====="
+ls -la /System/Volumes/Update 2>&1 | head
+du -sm /System/Volumes/Update 2>&1 | tail -2
+echo "===== Data top level ====="
+for d in /System/Volumes/Data/*; do s=$(du -sm "$d" 2>&1 | tail -1); echo "$s"; done | sort -rn | head -20
 echo SURVEY_DONE
 """
 
