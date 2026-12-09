@@ -212,45 +212,69 @@ if [ -e "$SHARE/DEBLOAT-UNSEAL" ]; then
     exit 0
 fi
 
-# = DEBLOAT-DROP MODE: DELETE THE OLD SEALED SNAPSHOT SO THE FREED BLOCKS ACTUALLY RETURN ====
+# = DEBLOAT-DROP MODE: SWITCH THE BOOT SNAPSHOT, THEN DELETE THE OLD ONE ====================
 #
-# After ACT B re-blessed a new snapshot and the system booted it, the OLD com.apple.os.update-*
-# snapshot still pins every byte we deleted (APFS snapshots share blocks). Deleting it from the
-# RUNNING system fails "-69863 Insufficient privileges" because it is the sealed boot snapshot there.
-# In RECOVERY it is no longer the booted root, so the delete is permitted. This drops every snapshot
-# EXCEPT the new com.apple.bless one, which is what finally reclaims the space.
+# WHY deletion failed before: `diskutil apfs list` shows the System volume's `Snapshot:` field still
+# pointing at the OLD com.apple.os.update-* snapshot (its Mount Point is /), so it is the CURRENT BOOT
+# snapshot - and macOS refuses to delete the snapshot it boots (running OS: -69863 insufficient
+# privileges; Recovery: diskutil hangs). Deleting it is the wrong tool.
+#
+# THE REAL FIX (gist psymonryan, confirmed by forum users): RETAG the snapshot you WANT to boot as the
+# bootable one with `apfs_systemsnapshot -r <name> -v <vol>`. Once the boot pointer moves OFF the old
+# snapshot, the old snapshot is no longer "the boot snapshot" and becomes a plain deletable one. We
+# retag the NEW com.apple.bless snapshot (the debloated system) as boot, then delete the old update
+# snapshot, which frees the blocks the deletions were holding.
+#
+# EVERY destructive command is wrapped in `timeout` so a hang cannot eat the whole step budget.
 if [ -e "$SHARE/DEBLOAT-DROP" ]; then
     report "DEBLOAT-DROP-START"
     n=0
     while :; do
         probe=$(diskutil list 2>&1)
-        case "$probe" in *"DiskManagement framework"*|*"DiskArbitration"*|"") n=$((n+1)); [ "$n" -ge 300 ] && break; sleep 2; continue ;; esac
+        case "$probe" in *"DiskManagement framework"*|*"DiskArbitration"*|"") n=$((n+1)); [ "$n" -ge 200 ] && break; sleep 2; continue ;; esac
         break
     done
+    SYSDEV=$(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+).*\(System\).*#\1#p' | head -1)
+    VOL="/Volumes/Macintosh HD"
     {
-        echo "=== snapshots BEFORE (all system volumes) ==="
-        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
-            echo "--- /dev/$dev ---"; diskutil apfs listsnapshots "/dev/$dev" 2>&1
+        echo "=== apfs_systemsnapshot tool ==="
+        T=/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot
+        ls -l "$T" 2>&1
+        echo "=== SYSTEM volume device: $SYSDEV ==="
+        echo "=== snapshots BEFORE ==="
+        timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>&1
+        echo "=== mount the System volume rw at /Volumes/Macintosh HD ==="
+        # mount_apfs the System volume itself (not a snapshot) so apfs_systemsnapshot can write
+        mkdir -p "$VOL" 2>/dev/null
+        timeout 60 mount_apfs -o nobrowse "/dev/$SYSDEV" "$VOL" 2>&1; echo "mount rc=$?"
+        mount | grep -i "Macintosh HD" | head -2
+        echo "=== which snapshot is currently tagged boot? (listvol) ==="
+        timeout 60 "$T" -l 2>&1 | head -20 || :
+        # THE NEW bless snapshot name/role
+        NEWNAME=$(timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>/dev/null | awk '/com.apple.bless/{print; exit}')
+        NEWNAME=$(timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>/dev/null | sed -nE 's/^[[:space:]]*Name:[[:space:]]*(com\.apple\.bless\..*)$/\1/p' | head -1)
+        OLDNAME=$(timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>/dev/null | sed -nE 's/^[[:space:]]*Name:[[:space:]]*(com\.apple\.os\.update.*)$/\1/p' | head -1)
+        echo "NEWNAME=$NEWNAME"
+        echo "OLDNAME=$OLDNAME"
+        if [ -n "$NEWNAME" ]; then
+            echo "=== retag the NEW bless snapshot as the bootable one ==="
+            timeout 120 "$T" -r "$NEWNAME" -v "$VOL" 2>&1; echo "retag rc=$?"
+            echo "=== snapshots AFTER retag ==="
+            timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>&1
+        fi
+        echo "=== delete the OLD os.update snapshot (now non-boot) ==="
+        for u in $(timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>/dev/null | sed -nE 's/^\+-- ([0-9A-Fa-f-]{36})$/\1/p'); do
+            nm=$(timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>/dev/null | awk -v u="$u" '$0 ~ u {f=1} f && /Name:/ {print $2; exit}')
+            case "$nm" in
+                com.apple.bless*) echo "KEEP $u ($nm)" ;;
+                *) echo "DELETE $u ($nm)"; timeout 180 diskutil apfs deleteSnapshot "/dev/$SYSDEV" -uuid "$u" 2>&1; echo "delete rc=$?" ;;
+            esac
         done
-        echo "=== drop every snapshot that is not a com.apple.bless one ==="
-        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
-            # build "uuid<TAB>name" pairs from listsnapshots
-            diskutil apfs listsnapshots "/dev/$dev" 2>/dev/null | awk '
-                /^\+-- [0-9A-Fa-f-]{36}/ {u=$2}
-                /Name:/ {print u"\t"$2}
-            ' | while IFS="$(printf '\t')" read -r u nm; do
-                case "$nm" in
-                    com.apple.bless*) echo "KEEP $u ($nm)" ;;
-                    *) echo "DROP $u ($nm)"; diskutil apfs deleteSnapshot "/dev/$dev" -uuid "$u" 2>&1 ;;
-                esac
-            done
-        done
-        echo "=== snapshots AFTER ==="
-        for dev in $(diskutil apfs list 2>/dev/null | sed -nE 's#.*(disk[0-9]+s[0-9]+) \(System\).*#\1#p'); do
-            diskutil apfs listsnapshots "/dev/$dev" 2>&1 | head -20
-        done
+        echo "=== snapshots FINAL ==="
+        timeout 60 diskutil apfs listsnapshots "/dev/$SYSDEV" 2>&1
+        timeout 60 diskutil unmount "$VOL" 2>&1 || :
     } > "$SHARE/debloat-drop.txt" 2>&1
-    sed -n '1,120p' "$SHARE/debloat-drop.txt" >> "$SHARE/m14.log" 2>/dev/null || :
+    sed -n '1,160p' "$SHARE/debloat-drop.txt" >> "$SHARE/m14.log" 2>/dev/null || :
     report "DEBLOAT-DROP-DONE"
     /bin/sync 2>/dev/null || :; /bin/sync 2>/dev/null || :
     /sbin/shutdown -h now 2>/dev/null || /sbin/halt 2>/dev/null || :

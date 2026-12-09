@@ -387,15 +387,22 @@ async def run(vm, work):
         for _ in range(6):
             await vm.key("ret")
             await asyncio.sleep(5)
-    async with budget(UNSEAL_BUDGET, "the drop pass") as step:
-        await inst.wait_for_marker(share, step, "DEBLOAT-DROP-DONE")
+    # ACT D must not sink the whole run: if the drop does not finish in time, dump whatever the guest
+    # wrote and STILL do ACT E (final boot + measure) so we learn whether the system survives.
+    drop_timed_out = False
+    try:
+        async with budget(10 * 60, "the drop pass") as step:
+            await inst.wait_for_marker(share, step, "DEBLOAT-DROP-DONE")
+    except StepTimeout:
+        drop_timed_out = True
+        log_step("ACT D: drop pass timed out - reading partial output and continuing", "")
     try:
         drop = (share / "debloat-drop.txt").read_text(errors="replace")
     except OSError:
         drop = ""
     for line in drop.splitlines():
         print(line, flush=True)
-    log_step("ACT D DONE: snapshot-drop result above", "")
+    log_step("ACT D DONE: snapshot-drop result above", "timed_out=%s" % drop_timed_out)
     await inst.wait_absent(vm, budget_sec=180)
     try:
         await vm.stop()
