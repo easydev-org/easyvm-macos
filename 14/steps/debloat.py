@@ -184,8 +184,8 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
   NEWNAME=$(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | sed -nE 's/^[[:space:]]*Name:[[:space:]]*(com\.apple\.bless\..*)$/\1/p' | head -1)
   echo "NEWNAME=$NEWNAME"
   if [ -n "$NEWNAME" ] && [ -x "$T" ]; then
-      timeout 120 "$T" -r "$NEWNAME" -v "$MNT" 2>&1; echo "retag rc=$?"
-      echo "--- tagged-boot list ---"; timeout 60 "$T" -l 2>&1 | head -10 || :
+      "$T" -r "$NEWNAME" -v "$MNT" 2>&1; echo "retag rc=$?"
+      echo "--- tagged-boot list ---"; "$T" -l 2>&1 | head -10 || :
   else
       echo "no bless snapshot or no tool: NEWNAME=[$NEWNAME] tool=[$T]"
   fi
@@ -200,7 +200,7 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
       nm=$(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | awk -v u="$u" '$0 ~ u {f=1} f && /Name:/ {print $2; exit}')
       case "$nm" in
           com.apple.bless*) KEEP="$u"; echo "keep bless snapshot $u ($nm)" ;;
-          *) echo "delete old snapshot $u ($nm)"; timeout 180 /usr/sbin/diskutil apfs deleteSnapshot "$SYSDEV" -uuid "$u" 2>&1; echo "delete rc=$?" ;;
+          *) echo "delete old snapshot $u ($nm)"; /usr/sbin/diskutil apfs deleteSnapshot "$SYSDEV" -uuid "$u" 2>&1; echo "delete rc=$?" ;;
       esac
   done
   echo "kept=$KEEP"
