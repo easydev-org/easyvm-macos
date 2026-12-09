@@ -174,6 +174,22 @@ if [ -d "$MNT/System" ] && ( touch "$MNT/.easyvm-wtest2" 2>/dev/null && rm -f "$
   fi
   echo "===== what snapshot is now the root snapshot? ====="
   /usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>&1 | head -20
+  echo "===== DROP THE OLD SNAPSHOTS: their blocks keep the deleted bytes alive ====="
+  # APFS snapshots SHARE blocks: deleting a file while an older snapshot still references it frees
+  # NOTHING. The new bless snapshot is the boot target; the OLD com.apple.os.update-* snapshot still
+  # pins every deleted block. Delete every snapshot EXCEPT the new bless one so the space is reclaimed.
+  # MEASURED: after delete+bless but WITH the old snapshot, / used stayed 9.6 GiB (the deletions were
+  # invisible); this is the step that makes them count.
+  KEEP=""
+  for u in $(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | sed -nE 's/^\+-- ([0-9A-F-]{36})$/\1/p'); do
+      nm=$(/usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>/dev/null | awk -v u="$u" '$0 ~ u {f=1} f && /Name:/ {print $2; exit}')
+      case "$nm" in
+          com.apple.bless*) KEEP="$u"; echo "keep bless snapshot $u ($nm)" ;;
+          *) echo "delete old snapshot $u ($nm)"; /usr/sbin/diskutil apfs deleteSnapshot "$SYSDEV" -uuid "$u" 2>&1 ;;
+      esac
+  done
+  echo "kept=$KEEP"
+  /usr/sbin/diskutil apfs listsnapshots "$SYSDEV" 2>&1 | head -20
 else
   echo "NO $MNT/System - mount failed, nothing deleted"
 fi
