@@ -324,8 +324,12 @@ async def wait_apply_and_settle(disk, step, vm=None, work=None) -> int:
         if step is not None:
             step.note("apply: disk allocates %d MiB" % mib)
         # KEEP A FRAME EVERY ~2 MIN so a stuck apply shows WHAT the disk booted to (Apple logo? the
-        # installer's progress? a black screen? the OpenCore picker?). Without it a stuck apply is
-        # only a number that did not move.
+        # KEEP PRESSING RETURN ON THE OPENCORE PICKER. On some runs the apply boot shows the dark
+        # two-icon OpenCore picker (mean ~1.6) instead of auto-booting the installer; without a
+        # Return the installer never runs and the disk stays at the prepare size. The installer /
+        # Setup-Assistant screen is bright (~230) and black is ~0.5, so a mid-dark frame is the
+        # picker: press Return to boot the highlighted "Install macOS" entry. This is the ONE place
+        # a screen check is load-bearing - it is what lets the unattended apply proceed.
         shots += 1
         if vm is not None and work is not None and (shots == 2 or shots % 4 == 0):
             try:
@@ -334,16 +338,9 @@ async def wait_apply_and_settle(disk, step, vm=None, work=None) -> int:
                 from PIL import Image
                 fr = await vm.screenshot()
                 mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
-                (work / ("apply-%02d.png" % shots)).write_bytes(fr.png)
-                log_step("apply screen", "mean %.1f (frame apply-%02d.png)" % (mean, shots))
-                # THE APPLY BOOT SHOWS THE OPENCORE PICKER ON SOME RUNS (MEASURED: mean ~1.6, the
-                # dark two-icon picker) instead of auto-booting the installer; without a Return the
-                # installer never runs and the disk stays at the prepare size. The Setup-Assistant /
-                # installer screen is bright (~230) and black is ~0.5. So: on a mid-dark picker frame,
-                # press Return to boot the highlighted "Install macOS" entry.
                 if 0.8 < mean < 8.0:
                     await vm.key("ret")
-                    log_step("apply: pressed Return on the boot picker")
+                    log_step("apply: pressed Return on the boot picker", "mean %.1f" % mean)
             except Exception:  # noqa: BLE001
                 pass
         if mib >= PREPARE_MIB:
@@ -569,57 +566,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
     out = work / os.environ.get("out", "macos14.raw")
 
-    # = DIAGNOSTIC: BOOT THE PRISTINE APPLE IMAGE AND REPORT WHAT THE SCREEN SHOWS ======
-    #
-    # Reached when EASYVM_14_BOOT=pristine, which `14/steps/boot-pristine.py` sets and then calls
-    # this file's run(). It answers ONE question
-    # and then stops: does the RAW
-    # Sonoma Recovery reach its own menu on this machine? The patch is not applied, no 9p is
-    # attached, no install is attempted. That is the only way to tell "the recovery image does not
-    # boot here" apart from "our patch does not boot here" - and the two demand different fixes.
-    #
-    # WHY THIS EXISTS AS A MODE AND NOT A LIVE EXPERIMENT: the answer was needed on a runner whose
-    # console kept dying to easyvm#17 (a cancelled job does not kill qemu, so runners stayed held).
-    # A property of the leg that a CI dispatch can reproduce is worth more than a one-off console.
-    if os.environ.get("EASYVM_14_BOOT") == "pristine":
-        log_step("DIAGNOSTIC: boot the PRISTINE Apple recovery (no patch, no 9p)")
-        async with budget(BOOT_BUDGET, "boot the pristine Recovery image") as step:
-            await safe_launch(vm, disk=str(disk),
-                              args=install_args(str(disk), str(recovery), str(boot),
-                                                str(rom), str(variables), ""),
-                              overlay=False, timeout_sec=BOOT_BUDGET)
-            step.note("qemu answered")
-        for _ in range(6):
-            await vm.key("ret")
-            await asyncio.sleep(5)
-        # Watch the frame for a window wide enough for a menu to appear, then keep the LAST frame
-        # as `pristine-boot.png` so the answer travels with the artifact even on a failed leg.
-        import numpy as np
-        from PIL import Image
-        import io
-        deadline = asyncio.get_event_loop().time() + 10 * 60
-        best = -1.0
-        while asyncio.get_event_loop().time() < deadline:
-            frame = await vm.screenshot()
-            arr = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-            mean = float(arr.mean())
-            best = max(best, mean)
-            (work / "pristine-boot.png").write_bytes(frame.png)
-            step.note("pristine screen mean %.1f (menu ~23.8, logo ~0.6), best %.1f" % (mean, best))
-            # A menu is the bright, populated frame; the Apple logo is nearly black. 8.0 is far
-            # above every logo sample (0.6) and below every menu sample (23.8), so one threshold
-            # separates them without a second picture to compare against.
-            if mean >= 8.0:
-                log_step("DIAGNOSTIC RESULT", "pristine recovery reached a populated screen "
-                         "(mean %.1f) - the image BOOTS here" % mean)
-                await vm.stop()
-                return
-            await asyncio.sleep(10)
-        log_step("DIAGNOSTIC RESULT", "pristine recovery never left the logo (best mean %.1f) - the "
-                 "image does NOT boot here" % best)
-        await vm.stop()
-        return
-
     # = THE 9p DIRECTORY: STAGE FIRST, THEN PATCH, THEN BOOT ============================
     #
     # The daemon exports `<work>/installstate` as the 9p mount `installstate`. The DAEMON sees `work`
@@ -816,7 +762,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # The picker frame: dark (mean 1..60), full resolution. macOS desktop/Setup is ~230,
             # a black pre-draw screen is ~0.3. Accept a wide range and require w>=1200.
             if w >= 1200 and 1.0 < mean < 60.0:
-                (work / "picker-finalize.png").write_bytes(fr.png)
                 scale_x = w / 1920.0
                 scale_y = h / 1080.0
                 await vm.click(int(885 * scale_x), int(543 * scale_y))
@@ -931,25 +876,14 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
 
 
 async def wait_for_agent_phase_d(vm, work, budget_sec: int = 25 * 60) -> bool:
-    """Phase D: wait for the reverse agent to answer /healthz. Save a boot frame once a minute so a
-    failure shows the screen. Returns True on success, False on timeout (does NOT raise, so the
-    published disk is still produced)."""
+    """Phase D: wait for the reverse agent to answer /healthz. Returns True on success, False on
+    timeout (does NOT raise, so the published disk is still produced). No screen reading: the agent
+    answering /healthz IS the verdict."""
     from easyvm import EasyVMError
-    import io
-    import numpy as np
-    from PIL import Image
     n = 0
     start = asyncio.get_event_loop().time()
     while asyncio.get_event_loop().time() - start < budget_sec:
         n += 1
-        if n == 1 or n % 4 == 0:
-            try:
-                frame = await vm.screenshot()
-                (work / ("d-boot-%02d.png" % n)).write_bytes(frame.png)
-                arr = np.asarray(Image.open(io.BytesIO(frame.png)).convert("L"), dtype=np.uint8)
-                log_step("PHASE D frame", "mean %.1f" % float(arr.mean()))
-            except Exception as e:  # noqa: BLE001
-                log_step("PHASE D no frame", str(e)[:70])
         try:
             r = await vm.agent("/healthz", timeout=20)
             if r.status == 200 and (r.output or "").strip():

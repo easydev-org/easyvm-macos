@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """UPGRADE a booted macOS-14 disk to a NEWER macOS (15 Sequoia or 26 Tahoe) THROUGH THE AGENT, then
-prove the agent still drives the machine on the new OS and keep a desktop screenshot.
+prove the agent still drives the machine on the new OS.
 
 = TWO INDEPENDENT FLOWS, EACH ITS OWN PUBLICATION =====================================
 #
@@ -16,7 +16,7 @@ prove the agent still drives the machine on the new OS and keep a desktop screen
 # then runs Apple's own `startosinstall --nointeract`, which reboots into the installer. That reboot
 # drops the agent's TCP connection; the daemon's reverse listener stays up, so when the upgraded
 # system boots it runs the agent's LaunchDaemon again and DIALS BACK IN. We then wait for that new
-# connection, confirm `sw_vers` shows the new version, and screenshot the desktop.
+# connection, confirm `sw_vers` shows the new version.
 """
 
 from __future__ import annotations
@@ -83,23 +83,13 @@ def boot_args(disk: str, boot: str, rom: str, variables: str) -> list[str]:
 
 
 async def wait_agent(vm, step, work, label, budget_sec: int, shot_prefix: str):
-    """Poll /healthz until the reverse agent answers; keep a frame once a minute for evidence."""
+    """Poll /healthz until the reverse agent answers. No screen reading: the agent answering IS the
+    verdict, so this needs no frames."""
     from easyvm import EasyVMError
-    import io
-    import numpy as np
-    from PIL import Image
     n = 0
     start = asyncio.get_event_loop().time()
     while asyncio.get_event_loop().time() - start < budget_sec:
         n += 1
-        if n == 1 or n % 4 == 0:
-            try:
-                fr = await vm.screenshot()
-                (work / ("%s-%02d.png" % (shot_prefix, n))).write_bytes(fr.png)
-                mean = float(np.asarray(Image.open(io.BytesIO(fr.png)).convert("L")).mean())
-                log_step("%s frame" % label, "mean %.1f" % mean)
-            except Exception as e:  # noqa: BLE001
-                log_step("%s no frame" % label, str(e)[:70])
         try:
             r = await vm.agent("/healthz", timeout=20)
             if r.status == 200 and (r.output or "").strip():
@@ -298,11 +288,6 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     )
     log_step("%s cleanup (previous content, installer, caches)" % label,
              cleanup[-220:].replace("\n", " | "))
-
-    # desktop screenshot
-    frame = await vm.screenshot()
-    (work / ("upgraded-%s-desktop.png" % target)).write_bytes(frame.png)
-    log_step("kept upgraded-%s-desktop.png" % target, "%d bytes" % len(frame.png))
 
     try:
         await vm.agent("/shutdown", body={"mode": "powerdown"}, timeout=30)
