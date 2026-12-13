@@ -371,11 +371,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             # (the installer blesses the new system and the next power-on completes it). So when the
             # screen stays black for ~28 polls (~9 min), power-cycle the machine ONCE (bounded) to give
             # the upgraded system that extra cold boot. This is a real fix, not just diagnosis.
-            if screen_mean is not None and screen_mean < 2.0:
-                black_streak += 1
-            else:
-                black_streak = 0
-            if black_streak >= 5 and reboot_retries < 2:
+            if screen_mean is not None:
+                if screen_mean < 2.0:
+                    black_streak += 1
+                else:
+                    black_streak = 0
+            if black_streak >= 3 and reboot_retries < 2:
                 reboot_retries += 1
                 black_streak = 0
                 log_step("%s: black screen for ~9 min - cold-power-cycling once (retry %d/2)"
