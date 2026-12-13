@@ -338,6 +338,27 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 break
         except Exception as e:  # noqa: BLE001 - EOF/mid-reboot is normal here
             log_step("%s post-upgrade poll %d: agent busy/rebooting" % (label, polls), str(e)[:90])
+            # DIAGNOSE + NUDGE WHILE THE AGENT IS AWAY. A screen capture tells us WHERE the guest
+            # actually is (Apple logo / progress bar / OpenCore picker / Setup Assistant) instead of
+            # only "agent not answering". We also press Return regularly: if the boot landed on the
+            # OpenCore picker (dark frame) or a paused screen, a Return advances it - harmless if the
+            # screen already auto-advances. This is the only remaining interaction, and it is what
+            # lets an unattended boot that stopped at the picker continue.
+            try:
+                await vm.key("ret")
+            except Exception:  # noqa: BLE001
+                pass
+            if polls == 3 or polls % 6 == 0:
+                try:
+                    import io
+                    import numpy as np
+                    from PIL import Image
+                    fr = await vm.screenshot()
+                    (work / ("postupg-%s-%03d.png" % (target, polls))).write_bytes(fr.png)
+                    arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
+                    log_step("%s poll %d screen" % (label, polls), "mean %.1f" % float(arr.mean()))
+                except Exception as se:  # noqa: BLE001
+                    log_step("%s poll %d no frame" % (label, polls), str(se)[:60])
         await asyncio.sleep(20)
 
     log_step("OS after upgrade", after[:200].replace("\n", " | "))
