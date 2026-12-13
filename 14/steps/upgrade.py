@@ -174,6 +174,62 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                                "echo PREFLIGHT_OK", 180)
     log_step("preflight (disk, apple, installers)", pre[:900].replace("\n", " | "))
 
+    # = RE-ARM THE FIRST-BOOT DAEMON BEFORE THE UPGRADE ================================
+    #
+    # WHY THIS IS THE FIX. On a 14 disk that has already booted, `firstboot.sh` has done its job
+    # (installed the agent, wrote org.easyvm.agent, launched it) and then DELETED ITSELF
+    # (`rm -f /Library/LaunchDaemons/org.easyvm.firstboot.plist` + `rm -rf "/Library/Application
+    # Support/easyvm"`). An in-place `startosinstall` upgrade relocates the old system and builds a
+    # fresh one; on the NEW system's first boot nothing re-installs the agent, and the agent's own
+    # LaunchDaemon does not reliably come back (MEASURED: after the upgrade the agent connects but
+    # EVERY /exec dies - 116x broken pipe, 4x EOF, 0 successes - so `sw_vers` reads empty and the
+    # upgrade is reported as 'did not take': run 49099750666 (15) and 49099754815 (26)). The old
+    # 2026-12-09 26 run only passed because firstboot happened to run once more (its beacon appeared
+    # twice) - a race, not a guarantee.
+    #
+    # THE FIX DOES NOT DEPEND ON THAT RACE: before we start the upgrade, put the firstboot daemon and
+    # its payload BACK into the running 14 system (agent binary + firstboot.sh + the plist), so the
+    # UPGRADED system re-runs it on its first boot, re-installs the agent, and re-dials. firstboot is
+    # idempotent and only removes itself once it has CONFIRMED the agent is running, so an extra run
+    # costs nothing and a missing run is exactly the failure we are preventing.
+    #
+    # Everything we need is IN THE RUNNER'S CHECKOUT (the recovery/ dir this repo ships) plus the
+    # agent binary the stage already pulled into `work`. We PUBLISH them to the HTTP share the daemon
+    # already serves (the same /shared/ firstboot itself curls from) and have the guest `curl` them
+    # into place - NOT one giant base64 argv, which at 4.2 MiB of binary (~5.6 MiB base64) would blow
+    # the single exec's argument limit.
+    try:
+        rec = STEPS / "recovery"
+        await vm.put_share("firstboot.sh", (rec / "firstboot.sh").read_bytes())
+        await vm.put_share("org.easyvm.firstboot.plist", (rec / "org.easyvm.firstboot.plist").read_bytes())
+        await vm.put_share("easyvm-agent-macos-amd64", (work / "easyvm-agent-macos-amd64").read_bytes())
+        share_url = "http://172.30.0.1:8080/shared"
+        rearm = (
+            "set -e; "
+            "mkdir -p '/Library/Application Support/easyvm' /Library/LaunchDaemons /usr/local/bin; "
+            "curl -fsS --max-time 60 '%(u)s/firstboot.sh' "
+            "-o '/Library/Application Support/easyvm/firstboot.sh'; "
+            "curl -fsS --max-time 60 '%(u)s/org.easyvm.firstboot.plist' "
+            "-o /Library/LaunchDaemons/org.easyvm.firstboot.plist; "
+            "curl -fsS --max-time 120 '%(u)s/easyvm-agent-macos-amd64' "
+            "-o '/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; "
+            "chmod 755 '/Library/Application Support/easyvm/firstboot.sh' "
+            "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; "
+            "chmod 644 /Library/LaunchDaemons/org.easyvm.firstboot.plist; "
+            "chown 0:0 '/Library/Application Support/easyvm/firstboot.sh' "
+            "/Library/LaunchDaemons/org.easyvm.firstboot.plist "
+            "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; "
+            "xattr -d com.apple.quarantine '/Library/Application Support/easyvm/easyvm-agent-macos-amd64' "
+            "2>/dev/null || :; "
+            "ls -l /Library/LaunchDaemons/org.easyvm.firstboot.plist "
+            "'/Library/Application Support/easyvm/firstboot.sh' "
+            "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; echo REARM_OK"
+        ) % {"u": share_url}
+        _, r = await exec_sh(vm, rearm, 240)
+        log_step("re-armed the first-boot daemon before upgrade", r[-260:].replace("\n", " | "))
+    except Exception as e:  # noqa: BLE001 - a failed re-arm must not abort the upgrade, but is logged
+        log_step("WARNING: could not re-arm firstboot before upgrade", str(e)[:160])
+
     # = DOWNLOAD THE FULL INSTALLER + UPGRADE, IN THE BACKGROUND, POLLING A STATUS FILE ==========
     #
     # `softwareupdate --fetch-full-installer` downloads the "Install macOS <name>.app"; then
