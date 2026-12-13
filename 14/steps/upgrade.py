@@ -204,6 +204,16 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
         await vm.put_share("org.easyvm.firstboot.plist", (rec / "org.easyvm.firstboot.plist").read_bytes())
         await vm.put_share("easyvm-agent-macos-amd64", (work / "easyvm-agent-macos-amd64").read_bytes())
         share_url = "http://172.30.0.1:8080/shared"
+        # ALSO REMOVE THE OLD agent LaunchDaemon. The 14 disk already has org.easyvm.agent (written by
+        # firstboot on its first boot, RunAtLoad+KeepAlive). If we leave it in place, the UPGRADED
+        # system starts TWO agents - that old one AND the one firstboot installs - and the daemon's
+        # reverse listener only keeps the LATEST connection ("a second accepted connection replaces
+        # the first", reverse.go), so the two KeepAlive agents keep evicting each other and every
+        # /exec lands on a connection that just got replaced => broken pipe. MEASURED: 26 failed with
+        # 116 broken pipe all on the SAME port (:49154) for 40 min - one process, never reconnecting,
+        # dying on each exec. Removing the stale plist (NOT killing the live process - that would cut
+        # the connection running this very command) leaves ONLY firstboot's freshly-installed agent on
+        # the new system's boot.
         rearm = (
             "set -e; "
             "mkdir -p '/Library/Application Support/easyvm' /Library/LaunchDaemons /usr/local/bin; "
@@ -221,9 +231,12 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
             "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; "
             "xattr -d com.apple.quarantine '/Library/Application Support/easyvm/easyvm-agent-macos-amd64' "
             "2>/dev/null || :; "
+            "rm -f /Library/LaunchDaemons/org.easyvm.agent.plist 2>/dev/null || :; "
             "ls -l /Library/LaunchDaemons/org.easyvm.firstboot.plist "
             "'/Library/Application Support/easyvm/firstboot.sh' "
-            "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; echo REARM_OK"
+            "'/Library/Application Support/easyvm/easyvm-agent-macos-amd64'; "
+            "ls /Library/LaunchDaemons/org.easyvm.agent.plist 2>&1 || echo 'old-agent-plist-removed'; "
+            "echo REARM_OK"
         ) % {"u": share_url}
         _, r = await exec_sh(vm, rearm, 240)
         log_step("re-armed the first-boot daemon before upgrade", r[-260:].replace("\n", " | "))
