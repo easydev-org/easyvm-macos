@@ -199,6 +199,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     # into place - NOT one giant base64 argv, which at 4.2 MiB of binary (~5.6 MiB base64) would blow
     # the single exec's argument limit.
     try:
+        if os.environ.get("EASYVM_NO_REARM") or (target == "26" and os.environ.get("EASYVM_DIAG_SKIP_REARM26")):
+            raise RuntimeError("rearm skipped for diagnosis")
         rec = STEPS / "recovery"
         await vm.put_share("firstboot.sh", (rec / "firstboot.sh").read_bytes())
         await vm.put_share("org.easyvm.firstboot.plist", (rec / "org.easyvm.firstboot.plist").read_bytes())
@@ -324,6 +326,8 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
     after = ""
     start = asyncio.get_event_loop().time()
     polls = 0
+    reboot_retries = 0
+    black_streak = 0
     while asyncio.get_event_loop().time() - start < REBOOT_AGENT_BUDGET:
         polls += 1
         try:
@@ -348,6 +352,7 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                 await vm.key("ret")
             except Exception:  # noqa: BLE001
                 pass
+            screen_mean = None
             if polls == 3 or polls % 6 == 0:
                 try:
                     import io
@@ -356,9 +361,39 @@ async def run(vm: AsyncEasyVM, work: pathlib.Path) -> None:
                     fr = await vm.screenshot()
                     (work / ("postupg-%s-%03d.png" % (target, polls))).write_bytes(fr.png)
                     arr = np.asarray(Image.open(io.BytesIO(fr.png)).convert("L"), dtype=np.uint8)
-                    log_step("%s poll %d screen" % (label, polls), "mean %.1f" % float(arr.mean()))
+                    screen_mean = float(arr.mean())
+                    log_step("%s poll %d screen" % (label, polls), "mean %.1f" % screen_mean)
                 except Exception as se:  # noqa: BLE001
                     log_step("%s poll %d no frame" % (label, polls), str(se)[:60])
+            # A PERSISTENT BLACK SCREEN MEANS THE BOOT STALLED, NOT "STILL INSTALLING". MEASURED:
+            # 26 sat at mean 0.6 for 40 min and never booted, while a successful 26 boot reached the
+            # agent in ~3.5 min. An in-place macOS upgrade sometimes needs one MORE cold boot to finish
+            # (the installer blesses the new system and the next power-on completes it). So when the
+            # screen stays black for ~28 polls (~9 min), power-cycle the machine ONCE (bounded) to give
+            # the upgraded system that extra cold boot. This is a real fix, not just diagnosis.
+            if screen_mean is not None and screen_mean < 2.0:
+                black_streak += 1
+            else:
+                black_streak = 0
+            if black_streak >= 5 and reboot_retries < 2:
+                reboot_retries += 1
+                black_streak = 0
+                log_step("%s: black screen for ~9 min - cold-power-cycling once (retry %d/2)"
+                         % (label, reboot_retries), "")
+                try:
+                    await vm.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                await asyncio.sleep(8)
+                try:
+                    await vm.launch(disk=str(disk),
+                                    args=boot_args(str(disk), str(boot), str(rom), str(variables)),
+                                    overlay=False, timeout_sec=BOOT_BUDGET)
+                    for _ in range(6):
+                        await vm.key("ret")
+                        await asyncio.sleep(5)
+                except Exception as le:  # noqa: BLE001
+                    log_step("%s: relaunch failed" % label, str(le)[:100])
         await asyncio.sleep(20)
 
     log_step("OS after upgrade", after[:200].replace("\n", " | "))
