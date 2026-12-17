@@ -1,0 +1,71 @@
+name: ehyp-smoke-macos26-from14
+
+# DOES THE PUBLISHED `macos26-from14` DISK START UNDER easy-hypervisor (ehyp), AND DOES ITS REVERSE AGENT
+# CONNECT BACK?
+#
+# A SECOND, INDEPENDENT SMOKE BESIDE THE QEMU ONE. Boots the SAME published macOS disk with
+# easy-hypervisor using the macOS recipe (OpenCore macos.rom/macos.vars/boot.img + qemu-shaped
+# virtio-vga 1af4:1050 + xHCI keyboard/tablet + 12 GiB low-2G split + AppleSMC), proves a drawn
+# login window / desktop, and waits for the disk's own `easyvm-agent -connect 172.30.0.1:47590`
+# LaunchDaemon to dial in and answer `/healthz`.
+#
+# IT PUBLISHES NOTHING. Reads the tag, leaves the source untouched (fresh sparse raw copy on the
+# runner), uploads screenshot.png + console.log + ehyp.log.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED macOS disk to boot with ehyp"
+        default: "macos26-from14"
+      disks_repository:
+        description: "the ghcr repository that holds the disk"
+        default: "easydev-org/easyvm-macos"
+      ehyp_release:
+        description: "the easy-hypervisor release tag to install (empty = build from source at the pinned ref)"
+        default: ""
+      ehyp_ref:
+        description: "the easy-hypervisor git ref to build when ehyp_release is empty"
+        default: "feat/windows-darwin"
+      boot_timeout_sec:
+        description: "seconds the guest gets to reach its login window / desktop"
+        default: "2700"
+      agent_timeout_sec:
+        description: "seconds to wait for the reverse easyvm-agent to connect"
+        default: "300"
+
+concurrency:
+  group: ehyp-smoke-macos26-from14
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: boot the published disk with ehyp and prove the desktop + agent
+        id: smoke
+        uses: ./.github/actions/ehyp-smoke
+        with:
+          disk_repository: ${{ inputs.disks_repository }}
+          disk_tag: ${{ inputs.from_tag }}
+          family: macos
+          boot_timeout_sec: ${{ inputs.boot_timeout_sec }}
+          agent_timeout_sec: ${{ inputs.agent_timeout_sec }}
+          ehyp_release: ${{ inputs.ehyp_release }}
+          artifacts_dir: ehyp-smoke
+
+      - name: upload the evidence (screenshot, console, ehyp log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ehyp-smoke-macos26-from14
+          path: ehyp-smoke/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Boot one PUBLISHED disk with easy-hypervisor (ehyp) and prove the guest reaches its desktop.
+
+Inputs come from the environment:
+  EHYP        path to the ehyp binary
+  FAMILY      "windows" or "macos" — the machine recipe the disk expects
+  DISK        path to the sparse raw disk (already pulled + decompressed)
+  WORK        evidence directory
+  BOOT_TIMEOUT seconds to wait for a drawn desktop
+
+Writes:
+  $WORK/ehyp.log      ehyp's stderr/stdout (RUST_LOG=info)
+  $WORK/console.log   guest serial console
+  $WORK/screenshot.png the frame that proved the desktop
+  $WORK/state.json    {booted, family, elapsed_sec, pixels_nonblack, mean, width, height}
+  $WORK/booted        "true" or "false"
+
+Exit 0 when the desktop was reached (so the action can continue to the agent leg); the caller reads
+$WORK/booted to decide the verdict.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import time
+import urllib.request
+import io
+
+WORK = pathlib.Path(os.environ["WORK"])
+EHYP = os.environ["EHYP"]
+FAMILY = os.environ.get("FAMILY", "windows")
+DISK = pathlib.Path(os.environ["DISK"])
+BOOT_TIMEOUT = int(os.environ.get("BOOT_TIMEOUT", "600"))
+LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
+AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
+
+
+def env_for_family(family: str) -> dict:
+    e = dict(os.environ)
+    if family == "windows":
+        # The recipe the repository's own qemu legs use, translated to ehyp's switches:
+        # BochsVBE std-VGA (basicdisplay/vbe), PS/2 input, the 1 kHz timer tick that keeps Windows'
+        # boot from parking, virtio-blk (the disks are viostor-installed).
+        e.update({
+            "RUST_LOG": "info",
+            "EASY_HYPERVISOR_VGA": "1",
+            "EASY_HYPERVISOR_TIMER_TICK": "1000",
+            "EASY_HYPERVISOR_PS2TR": "1",
+        })
+    elif family == "macos":
+        # OpenCore + AppleSMC + virtio-vga (the qemu-shaped 1af4:1050 device macOS binds), xHCI
+        # keyboard+tablet, the 2 GiB low + 10 GiB high RAM split XNU needs, 8 xHCI ports, SMC fix-ups.
+        e.update({
+            "RUST_LOG": "info",
+            "EASY_HYPERVISOR_VGA": "1",
+            "EASY_HYPERVISOR_VGA_RAMFB": "1",
+            "EASY_HYPERVISOR_XHCI": "1",
+            "EASY_HYPERVISOR_DISK2_VIRTIO": "1",
+            "EASY_HYPERVISOR_APPLESMC": "1",
+            "EASY_HYPERVISOR_MPERF_FIX": "1",
+            "EASY_HYPERVISOR_MADT_BOTH": "1",
+            "EASY_HYPERVISOR_ACPI_CPUS": "1",
+            "EASY_HYPERVISOR_XHCI_8PORTS": "1",
+            "EASY_HYPERVISOR_LOW_RAM_2G": "1",
+            "EASY_HYPERVISOR_PS2TR": "1",
+            "EASY_HYPERVISOR_GPU_VGA": "1",
+            "EASY_HYPERVISOR_VGA_DUMP": "1",
+            "EASY_HYPERVISOR_HIDTR": "1",
+            "EASY_HYPERVISOR_SERCON": "1",
+        })
+    else:
+        raise SystemExit("unknown family %r (want windows|macos)" % family)
+    return e
+
+
+def write_config(family: str, toml_path: pathlib.Path) -> None:
+    """The machine TOML for the family. Firmware paths are taken from $FIRMWARE_DIR (default: the
+    runner's apt OVMF for windows; for macOS the OpenCore/macos.rom assets fetched by the workflow)."""
+    fw = pathlib.Path(os.environ.get("FIRMWARE_DIR", ""))
+    if family == "windows":
+        code = pathlib.Path(os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
+        vars_src = pathlib.Path(os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
+        vars_dst = WORK / "OVMF_VARS.fd"
+        vars_dst.write_bytes(vars_src.read_bytes())
+        toml = f"""machine = "pc"
+memory_mib = 4096
+vcpus = 2
+pci = true
+nvme = false
+irqchip = "kernel"
+work_dir = "{WORK}"
+serial_log = "{WORK}/console.log"
+[display]
+vnc = "127.0.0.1:6199"
+width = 1024
+height = 768
+[firmware]
+code = "{code}"
+vars = "{vars_dst}"
+[[disks]]
+path = "{DISK}"
+overlay = false
+"""
+    else:
+        code = fw / "macos.rom"
+        vars_dst = WORK / "macos.vars"
+        vars_src = fw / "macos.vars"
+        vars_dst.write_bytes(vars_src.read_bytes())
+        boot = fw / "boot.img"
+        toml = f"""machine = "pc"
+memory_mib = 12288
+vcpus = 4
+pci = true
+irqchip = "kernel"
+work_dir = "{WORK}"
+serial_log = "{WORK}/console.log"
+[display]
+vnc = "127.0.0.1:6199"
+width = 1920
+height = 1080
+[firmware]
+code = "{code}"
+vars = "{vars_dst}"
+[[disks]]
+path = "{boot}"
+overlay = false
+[[disks]]
+path = "{DISK}"
+overlay = false
+"""
+    toml_path.write_text(toml)
+
+
+def get_json(url: str, timeout: float = 10.0):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def screenshot_png() -> bytes | None:
+    try:
+        with urllib.request.urlopen("http://%s/api/screen.png" % LISTEN, timeout=30) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def analyse(png: bytes):
+    from PIL import Image
+    import numpy as np
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    a = np.asarray(im)
+    w, h = im.size
+    return {
+        "width": w, "height": h,
+        "pixels_nonblack": int((a.sum(2) > 30).sum()),
+        "mean": round(float(a.mean()), 2),
+    }
+
+
+def main() -> int:
+    WORK.mkdir(parents=True, exist_ok=True)
+    toml_path = WORK / "machine.toml"
+    write_config(FAMILY, toml_path)
+    env = env_for_family(FAMILY)
+    log = open(WORK / "ehyp.log", "wb")
+    proc = subprocess.Popen(
+        [EHYP, "serve", "--config", str(toml_path), "--listen", LISTEN,
+         "--agent-listen", AGENT_LISTEN],
+        stdout=log, stderr=subprocess.STDOUT, env=env,
+    )
+    started = time.time()
+    booted = False
+    shot = None
+    stats = {}
+    last_png = None
+    try:
+        while time.time() - started < BOOT_TIMEOUT:
+            time.sleep(5)
+            if proc.poll() is not None:
+                print("ehyp exited early rc=%s" % proc.returncode)
+                break
+            png = screenshot_png()
+            if not png:
+                continue
+            last_png = png
+            try:
+                s = analyse(png)
+            except Exception:
+                continue
+            # Thresholds from the six-disk sweep: OVMF/macOS firmware is dark (mean < 5), a Windows
+            # login/desktop is > 25 mean with > 200k non-black pixels, a macOS login window is dark
+            # (mean 1.2..5) but has > 15000 non-black pixels; the desktop is > 200k non-black pixels.
+            if s["pixels_nonblack"] > 200_000:
+                booted = True
+                shot = png
+                stats = s
+                break
+            if FAMILY == "macos" and 15_000 < s["pixels_nonblack"] < 200_000 and s["mean"] > 1.0:
+                # login window is on screen; acceptable arrival for the boot claim
+                booted = True
+                shot = png
+                stats = s
+                break
+        if not booted and last_png:
+            (WORK / "screenshot.png").write_bytes(last_png)
+            try:
+                stats = analyse(last_png)
+            except Exception:
+                stats = {}
+    finally:
+        # When the desktop was reached the daemon is LEFT RUNNING for the agent leg, which polls the
+        # reverse easyvm-agent and then stops it (so a single boot proves BOTH claims). On failure
+        # the daemon is stopped here.
+        if booted and proc.poll() is None:
+            (WORK / "ehyp.pid").write_text(str(proc.pid))
+            (WORK / "ehyp.proc").write_text(str(proc.pid))
+        else:
+            try:
+                urllib.request.urlopen(urllib.request.Request(
+                    "http://%s/api/command" % LISTEN, method="POST",
+                    data=b'{"command":"stop"}',
+                    headers={"Content-Type": "application/json"}), timeout=10)
+            except Exception:
+                pass
+            time.sleep(1)
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=15)
+                except Exception:
+                    proc.kill()
+        log.close()
+
+    if shot:
+        (WORK / "screenshot.png").write_bytes(shot)
+    elapsed = round(time.time() - started, 1)
+    state = {"booted": booted, "family": FAMILY, "elapsed_sec": elapsed, **stats}
+    (WORK / "state.json").write_text(json.dumps(state, indent=2))
+    (WORK / "booted").write_text("true" if booted else "false")
+    print(json.dumps(state))
+    if not booted:
+        print("::warning::the %s disk did not reach a desktop within %ds" % (FAMILY, BOOT_TIMEOUT))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

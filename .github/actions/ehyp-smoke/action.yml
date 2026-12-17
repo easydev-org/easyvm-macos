@@ -1,0 +1,157 @@
+name: 'ehyp-smoke'
+description: >-
+  Boot a PUBLISHED easyvm disk with easy-hypervisor (ehyp, the standalone KVM VMM) and prove it
+  reaches its desktop and that the reverse easyvm-agent connects back to the host. Publishes
+  nothing; writes a screenshot + log bundle as the step artifact of evidence.
+author: easydev-org
+branding:
+  icon: play-circle
+  color: green
+
+inputs:
+  disk_repository:
+    description: 'The ghcr package that holds the published disk (e.g. easydev-org/easyvm-windows).'
+    required: true
+  disk_tag:
+    description: 'The published tag to boot (windows-10 / windows-11 / windows-ltsc / macos14diag ...).'
+    required: true
+  family:
+    description: >-
+      Which machine recipe the disk expects: "windows" (OVMF 4M + BochsVBE std-VGA, virtio-blk, PS/2)
+      or "macos" (OpenCore macos.rom / macos.vars / boot.img, virtio-vga, xHCI keyboard+tablet, 12 GiB,
+      low-2G RAM split).
+    required: true
+  disk_gb:
+    description: 'Logical size of the sparse raw disk made for the boot. 0 = use the size from the published layer.'
+    required: false
+    default: '0'
+  boot_timeout_sec:
+    description: 'How long the guest gets to reach its login window / desktop before the boot leg fails.'
+    required: false
+    default: '600'
+  agent_timeout_sec:
+    description: 'How long the leg waits for the reverse easyvm-agent to connect and answer /healthz.'
+    required: false
+    default: '300'
+  ehyp_release:
+    description: >-
+      The easy-hypervisor release tag to install. Empty uses the ehyp binary already on the runner
+      (/usr/local/bin/ehyp) or builds it from source.
+    required: false
+    default: ''
+  artifacts_dir:
+    description: 'Where to put the evidence (screenshot.png, console.log, ehyp.log, state.json).'
+    required: false
+    default: 'ehyp-smoke'
+
+outputs:
+  booted:
+    description: 'true when the disk reached a drawn desktop (non-firmware frame).'
+    value: ${{ steps.boot.outputs.booted }}
+  agent:
+    description: 'true when the reverse easyvm-agent connected and answered /healthz.'
+    value: ${{ steps.agent.outputs.agent }}
+  agent_info:
+    description: 'The /healthz answer from the guest agent.'
+    value: ${{ steps.agent.outputs.agent_info }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: prerequisites (KVM, tools)
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends zstd iproute2 dnsmasq qemu-utils >/dev/null
+        test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+        sudo chmod 666 /dev/kvm
+
+    - name: resolve the ehyp binary
+      id: ehyp
+      shell: bash
+      env:
+        EHYP_RELEASE: ${{ inputs.ehyp_release }}
+      run: |
+        set -euo pipefail
+        if [ -x /usr/local/bin/ehyp ] && [ -z "$EHYP_RELEASE" ]; then
+          echo "bin=/usr/local/bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        mkdir -p "$RUNNER_TEMP/ehyp-bin"
+        if [ -n "$EHYP_RELEASE" ]; then
+          gh release download "$EHYP_RELEASE" -R easydev-org/easy-hypervisor -p 'ehyp' \
+            -O "$RUNNER_TEMP/ehyp-bin/ehyp" --clobber
+          chmod +x "$RUNNER_TEMP/ehyp-bin/ehyp"
+          echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # no prebuilt binary: build the static one from the easy-hypervisor repo at the pinned ref
+        git clone --depth 1 --branch "${EHYP_REF:-main}" \
+          https://github.com/easydev-org/easy-hypervisor "$RUNNER_TEMP/easy-hypervisor"
+        sudo apt-get install -y --no-install-recommends protobuf-compiler build-essential pkg-config >/dev/null
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+        export PATH="$HOME/.cargo/bin:$PATH"
+        ( cd "$RUNNER_TEMP/easy-hypervisor" && sh scripts/build-static.sh )
+        cp "$RUNNER_TEMP/easy-hypervisor/dist/ehyp" "$RUNNER_TEMP/ehyp-bin/ehyp"
+        echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+
+    - name: pull the published disk and decompress it to a sparse raw
+      id: pull
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        DISK_REPO: ${{ inputs.disk_repository }}
+        DISK_TAG: ${{ inputs.disk_tag }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/ehyp-disk"
+        out="$RUNNER_TEMP/ehyp-disk/disk.raw.zst"
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DISK_TAG" "$out" 8
+        echo "pulled $(stat -c %s "$out") bytes"
+        zstd -d --sparse -f -q "$out" -o "$RUNNER_TEMP/ehyp-disk/disk.raw"
+        rm -f "$out"
+        ls -la "$RUNNER_TEMP/ehyp-disk/disk.raw"
+        echo "raw=$RUNNER_TEMP/ehyp-disk/disk.raw" >> "$GITHUB_OUTPUT"
+
+    - name: pull the macOS firmware assets (OpenCore boot.img, macos.rom, macos.vars)
+      if: inputs.family == 'macos'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        d="$RUNNER_TEMP/ehyp-firmware"
+        mkdir -p "$d"
+        # the assets the macOS repo publishes for its own legs: one tag, one file each
+        # (see easyvm-macos 14/steps/prepare.py: FIRMWARE_TAG = macos-firmware-15)
+        bash .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos macos-firmware-15-boot "$d/boot.img" 8
+        bash .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos macos-firmware-15-rom  "$d/macos.rom" 8
+        bash .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos macos-firmware-15-vars "$d/macos.vars" 8
+        ls -la "$d"
+        echo "FIRMWARE_DIR=$d" >> "$GITHUB_ENV"
+
+    - name: boot the disk with ehyp and prove the desktop
+      id: boot
+      shell: bash
+      env:
+        EHYP: ${{ steps.ehyp.outputs.bin }}
+        FAMILY: ${{ inputs.family }}
+        DISK: ${{ steps.pull.outputs.raw }}
+        WORK: ${{ inputs.artifacts_dir }}
+        BOOT_TIMEOUT: ${{ inputs.boot_timeout_sec }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$WORK"
+        python3 .github/actions/ehyp-smoke/boot.py
+        test "$(cat "$WORK/booted")" = "true"
+
+    - name: wait for the reverse easyvm-agent
+      id: agent
+      shell: bash
+      env:
+        WORK: ${{ inputs.artifacts_dir }}
+        AGENT_TIMEOUT: ${{ inputs.agent_timeout_sec }}
+      run: |
+        set -euo pipefail
+        python3 .github/actions/ehyp-smoke/agent.py
