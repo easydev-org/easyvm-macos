@@ -42,13 +42,13 @@ def env_for_family(family: str) -> dict:
     e = dict(os.environ)
     if family == "windows":
         # The recipe the repository's own qemu legs use, translated to ehyp's switches:
-        # BochsVBE std-VGA (basicdisplay/vbe), PS/2 input, the 1 kHz timer tick that keeps Windows'
-        # boot from parking, virtio-blk (the disks are viostor-installed).
+        # BochsVBE std-VGA (basicdisplay/vbe), the 1 kHz timer tick that keeps Windows' boot from
+        # parking, virtio-blk (the disks are viostor-installed). Input is USB-only: xHCI HID
+        # (keyboard + tablet) is always present on pc and is the only keyboard/pointer path.
         e.update({
             "RUST_LOG": "info",
             "EASY_HYPERVISOR_VGA": "1",
             "EASY_HYPERVISOR_TIMER_TICK": "1000",
-            "EASY_HYPERVISOR_PS2TR": "1",
         })
     elif family == "macos":
         # OpenCore + AppleSMC + virtio-vga (the qemu-shaped 1af4:1050 device macOS binds), xHCI
@@ -57,7 +57,6 @@ def env_for_family(family: str) -> dict:
             "RUST_LOG": "info",
             "EASY_HYPERVISOR_VGA": "1",
             "EASY_HYPERVISOR_VGA_RAMFB": "1",
-            "EASY_HYPERVISOR_XHCI": "1",
             "EASY_HYPERVISOR_DISK2_VIRTIO": "1",
             "EASY_HYPERVISOR_APPLESMC": "1",
             "EASY_HYPERVISOR_MPERF_FIX": "1",
@@ -65,7 +64,6 @@ def env_for_family(family: str) -> dict:
             "EASY_HYPERVISOR_ACPI_CPUS": "1",
             "EASY_HYPERVISOR_XHCI_8PORTS": "1",
             "EASY_HYPERVISOR_LOW_RAM_2G": "1",
-            "EASY_HYPERVISOR_PS2TR": "1",
             "EASY_HYPERVISOR_GPU_VGA": "1",
             "EASY_HYPERVISOR_VGA_DUMP": "1",
             "EASY_HYPERVISOR_HIDTR": "1",
