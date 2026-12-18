@@ -44,12 +44,18 @@ def env_for_family(family: str) -> dict:
         # The recipe the repository's own qemu legs use, translated to ehyp's switches:
         # BochsVBE std-VGA (basicdisplay/vbe), the 1 kHz timer tick that keeps Windows' boot from
         # parking, virtio-blk (the disks are viostor-installed). Input is USB-only: xHCI HID
-        # (keyboard + tablet) is always present on pc and is the only keyboard/pointer path.
+        # (keyboard + tablet) is always present on pc and is the only keyboard/pointer path
+        # (the PS/2 i8042 path was removed from ehyp).
         e.update({
             "RUST_LOG": "info",
             "EASY_HYPERVISOR_VGA": "1",
             "EASY_HYPERVISOR_TIMER_TICK": "1000",
         })
+        # Windows Server 2025 ships only the inbox NVMe driver (stornvme) and no viostor, so the
+        # primary disk must be exposed as NVMe (DISK0_NVME=1).
+        tag = (os.environ.get("DISK_TAG") or "").lower()
+        if "server2025" in tag or "server-2025" in tag:
+            e["EASY_HYPERVISOR_DISK0_NVME"] = "1"
     elif family == "macos":
         # OpenCore + AppleSMC + virtio-vga (the qemu-shaped 1af4:1050 device macOS binds), xHCI
         # keyboard+tablet, the 2 GiB low + 10 GiB high RAM split XNU needs, 8 xHCI ports, SMC fix-ups.
@@ -75,23 +81,27 @@ def env_for_family(family: str) -> dict:
 
 
 def write_config(family: str, toml_path: pathlib.Path) -> None:
-    """The machine TOML for the family. Firmware paths are taken from $FIRMWARE_DIR (default: the
-    runner's apt OVMF for windows; for macOS the OpenCore/macos.rom assets fetched by the workflow)."""
+    """The machine TOML for the family (typed schema, no legacy env switches). Firmware paths are
+    taken from $FIRMWARE_DIR / $OVMF_CODE / $OVMF_VARS."""
     fw = pathlib.Path(os.environ.get("FIRMWARE_DIR", ""))
     if family == "windows":
         code = pathlib.Path(os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
         vars_src = pathlib.Path(os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
         vars_dst = WORK / "OVMF_VARS.fd"
         vars_dst.write_bytes(vars_src.read_bytes())
+        tag = (os.environ.get("DISK_TAG") or "").lower()
+        server2025 = ("server2025" in tag) or ("server-2025" in tag)
+        storage = 'controller = "nvme"\n' if server2025 else 'controller = "virtio-blk"\n'
+        irq = "allow_msi = true\nallow_intx_fallback = true\n" if server2025 else "allow_msi = false\nallow_intx_fallback = false\n"
         toml = f"""machine = "pc"
 memory_mib = 4096
 vcpus = 2
-pci = true
-nvme = false
 irqchip = "kernel"
+timer_tick_us = 1000
 work_dir = "{WORK}"
 serial_log = "{WORK}/console.log"
 [display]
+device = "stdvga"
 vnc = "127.0.0.1:6199"
 width = 1024
 height = 768
@@ -101,7 +111,12 @@ vars = "{vars_dst}"
 [[disks]]
 path = "{DISK}"
 overlay = false
-"""
+[storage]
+{storage}
+[input]
+xhci = true
+[irq]
+{irq}"""
     else:
         code = fw / "macos.rom"
         vars_dst = WORK / "macos.vars"
@@ -110,12 +125,17 @@ overlay = false
         boot = fw / "boot.img"
         toml = f"""machine = "pc"
 memory_mib = 12288
+memory_low_mib = 2048
 vcpus = 4
-pci = true
 irqchip = "kernel"
+mperf_fix = true
+timer_tick_us = 1000
 work_dir = "{WORK}"
 serial_log = "{WORK}/console.log"
 [display]
+device = "virtio-vga"
+ramfb = true
+sercon = true
 vnc = "127.0.0.1:6199"
 width = 1920
 height = 1080
@@ -128,6 +148,18 @@ overlay = false
 [[disks]]
 path = "{DISK}"
 overlay = false
+[storage]
+controller = "virtio-blk"
+second_disk = "virtio-blk"
+[network]
+device = "none"
+[input]
+xhci = true
+xhci_ports = 8
+applesmc = true
+[acpi]
+madt_both = true
+cpus = true
 """
     toml_path.write_text(toml)
 
