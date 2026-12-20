@@ -39,6 +39,7 @@ for a human reproducing a patch by hand.
 
 from __future__ import annotations
 
+import os
 import plistlib
 import struct
 import sys
@@ -115,8 +116,17 @@ def bootstrap_line() -> bytes:
     cannot be execve'd - it comes back 0644 and the kernel refuses; `/bin/sh script` reads+interprets
     it in this process, which is all we need (DA is already up, so no subshell/fork concern remains).
     """
-    body = (b'if [ -e /tmp/m ];then /sbin/mount_9p installstate;'
-            b'exec /bin/sh /Volumes/installstate/launch.sh;fi;:>/tmp/m\n')
+    # THE HTTP SHARE, NOT 9p (MEASURED on the pod 2026-12-20, ehyp):
+    #
+    # On the SECOND entry (after DiskArbitration has started) curl and the network are both up:
+    # `curl http://172.30.0.1:8080/shared/hello.txt` printed the file and exited 0 in the serial
+    # console. The FIRST entry still has to fall through (rc.cdrom.sh's normal body starts
+    # diskarbitrationd; the patched recoveryosd string re-enters us). So the bootstrap fetches
+    # launch.sh over the host HTTP share and runs it with /bin/sh - no virtio-9p device needed,
+    # which is what lets easy-hypervisor (no 9p) run the same unattended install.
+    body = (b'if [ -e /tmp/m ];then curl -sf -m 10 '
+            b'http://172.30.0.1:8080/shared/launch.sh -o /tmp/l.sh&&'
+            b'exec /bin/sh /tmp/l.sh;fi;:>/tmp/m\n')
     if len(body) + 2 > len(SCRIPT_ORIGINAL):
         raise ValueError("bootstrap is %d bytes, the block only holds %d"
                          % (len(body), len(SCRIPT_ORIGINAL) - 2))

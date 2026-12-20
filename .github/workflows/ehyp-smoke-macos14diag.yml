@@ -26,7 +26,7 @@ on:
         default: ""
       ehyp_ref:
         description: "the easy-hypervisor git ref to build when ehyp_release is empty"
-        default: "feat/windows-darwin"
+        default: "feat/win-mac-on-main"
       boot_timeout_sec:
         description: "seconds the guest gets to reach its login window / desktop"
         default: "2700"

@@ -47,29 +47,34 @@ set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
 export PATH
 
-# = THE SHARE IS A virtio-9p MOUNT, NOT HTTP. THIS IS THE WHOLE FIX. ==================
+# = THE SHARE IS THE HOST HTTP SHARE (see SHARE_URL below) ============================
 #
-# MEASURED through Recovery's own Terminal, exhaustively: `/etc/rc.cdrom.sh` runs as an EXTREMELY
-# EARLY launchd job in which only shell builtins are reliable - `touch`, `curl`, `nohup` and
-# `launchctl submit` are all absent or not ready, anything long blocks the network from ever coming
-# up, and anything backgrounded is reaped when the job exits. HTTP-share + spawn-here cannot work
-# there. dockur/macos uses virtio-9p instead, because `mount_9p` is a KERNEL mount that is available
-# this early and needs none of that. That is why the bootstrap mounts `installstate` and execs THIS
-# script off it - so by the time we run, the share is a mounted directory at /Volumes/installstate.
-#
-# Everything below reads from and writes to that directory with plain `cp`/`echo >>`, no network.
-SHARE="${SHARE:-/Volumes/installstate}"
+# The FIRST entry of rc.cdrom.sh is an extremely early launchd job where only shell builtins are
+# reliable; it falls through so DiskArbitration and the network come up, then the patched
+# recoveryosd re-enters the script. On that SECOND entry curl + network work (MEASURED 2026-12-20:
+# `curl http://172.30.0.1:8080/shared/hello.txt` printed the file and exited 0). The bootstrap in
+# patch_recovery.py fetches THIS script over HTTP and runs it; payloads are fetched into a local
+# staging dir and reports are POSTed back as the cumulative m14.log.
+# THE CHANNEL IS THE HOST HTTP SHARE (http://172.30.0.1:8080/shared), NOT virtio-9p.
+# MEASURED on the pod (2026-12-20, easy-hypervisor): on the second entry (after DiskArbitration
+# has started) `curl http://172.30.0.1:8080/shared/<file>` works and exits 0. The bootstrap in
+# patch_recovery.py fetches THIS script over HTTP and execs it; payloads are downloaded into
+# $SHARE (a local staging directory) and reports are POSTed back to the share as one cumulative
+# m14.log, which the host polls. This removes the virtio-9p dependency entirely.
+SHARE_URL="${SHARE_URL:-http://172.30.0.1:8080/shared}"
+SHARE="${SHARE:-/tmp/installstate}"
+mkdir -p "$SHARE" 2>/dev/null || :
 LOG=/tmp/easyvm-install.log
 
-# = HEARTBEAT FIRST, BEFORE ANY REDIRECT: proves launch.sh RAN and the 9p mount is WRITABLE =====
-#
-# If this line reaches the host, then `mount_9p` succeeded, `/Volumes/installstate` is writable, and
-# our script is executing - so any later silence is a DA/disk problem, not a 9p or boot problem. If
-# it does NOT reach the host, the failure is upstream: the guest never mounted, or the bootstrap
-# never exec'd us. That distinction is exactly what one runner run needs to tell apart.
+# = HEARTBEAT FIRST, BEFORE ANY REDIRECT: proves launch.sh RAN ===================================
 echo "LAUNCH-START $(date) $(uname -n)" >> "$SHARE/m14.log" 2>/dev/null || :
-# also to the console, so even if 9p write failed the serial log shows we ran.
+# also to the console, so even if the share write failed the serial log shows we ran.
 echo "[launch] start $(date)" > /dev/console 2>/dev/null || :
+
+# fetch one payload from the share into the local staging dir (best-effort, logs failures).
+fetch_share() {
+    curl -sf --max-time 60 "$SHARE_URL/$1" -o "$SHARE/$1" || echo "fetch $1 failed" >> "$SHARE/m14.log" 2>/dev/null || :
+}
 
 # = /tmp, NOT /var/log: /var/log IS NOT GUARANTEED WRITABLE IN THIS RECOVERY ==========
 #
@@ -100,10 +105,11 @@ echo "=== easyvm install starting $(date) ==="
 say() { echo "[install] $*" >&2; echo "[install] $*" > /dev/console 2>/dev/null || :; }
 
 report() {
-    # Append a line to the share's status file, which the host reads. No network: it is a 9p
-    # directory, so `>>` is all it takes. Also echoed to the local log.
+    # Append a line to the local status log, then POST the WHOLE cumulative log to the share so the
+    # host (which polls the share file) always sees the full history. Also echoed to the console.
     echo "[report] $1" >&2
     echo "$1" >> "$SHARE/m14.log" 2>/dev/null || :
+    curl -sf --max-time 15 -X POST --data-binary "@$SHARE/m14.log" "$SHARE_URL/m14.log" >/dev/null 2>&1 || :
 }
 
 fail() {
@@ -260,7 +266,7 @@ say "target is $DISK"
 # drops a `FINALIZE` marker on the 9p share. In this mode we DO NOT erase and DO NOT run
 # startosinstall: we mount the now-existing `Macintosh HD - Data` volume (the one the booted system's
 # /private/var and /Library firmlink to) and write the first-boot payload at its LIVE paths.
-if [ -e "$SHARE/FINALIZE" ]; then
+if curl -sf --max-time 10 "$SHARE_URL/FINALIZE" -o /dev/null 2>/dev/null; then
     report "FINALIZE-START"
     DV=""
     n=0
@@ -278,6 +284,7 @@ if [ -e "$SHARE/FINALIZE" ]; then
         sleep 2
     done
     say "finalize: Data volume is at $DV"
+    for f in m14-firstboot.sh admin.pkg skipsetup.pkg easyvm-agent-macos-amd64 org.easyvm.firstboot.plist; do fetch_share "$f"; done
     {
         echo "=== FINALIZE APFS LIST ==="; /usr/sbin/diskutil apfs list 2>&1
         echo "=== FINALIZE /Volumes ==="; ls -1 /Volumes 2>&1
@@ -362,6 +369,7 @@ prepare_first_boot() {
     support="$TARGET_VOL/Library/Application Support/easyvm"
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     say "prepare done; installing skipsetup.pkg + staging firstboot into $TARGET_VOL"
+    for f in m14-firstboot.sh admin.pkg skipsetup.pkg easyvm-agent-macos-amd64 org.easyvm.firstboot.plist; do fetch_share "$f"; done
     /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
         { report "STAGE-FAIL skipsetup.pkg"; return 1; }
     report "SKIPSETUP-OK"

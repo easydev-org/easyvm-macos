@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Bake a macOS disk with easy-hypervisor (ehyp) instead of qemu.
+
+The ehyp twin of `14/steps/install.py` (macos-14-diag-small). The recipe is the one measured on the
+pod (2026-12-20):
+
+  * OpenCore boot.img + target disk on virtio-blk (the two disk slots)
+  * Recovery medium (dmg2img -> raw HFS) on xHCI USB mass-storage (`usb_disks`)
+  * virtio-vga + ramfb + sercon, xHCI 8 ports keyboard+tablet, AppleSMC, 12 GiB low-2G split,
+    madt_both + acpi cpus, mperf_fix
+  * virtio-net on ehyp's in-process slirp: the host HTTP share is forwarded to the guest at
+    172.30.0.1:8080 / 10.0.2.2:8080, and the reverse agent at 172.30.0.1:47590
+
+Recovery injection needs NO virtio-9p: `patch_recovery.py` rewrites rc.cdrom.sh so the SECOND entry
+(after DiskArbitration and the network are up) fetches launch.sh from the host HTTP share and runs
+it; launch.sh fetches the payloads over the same share and POSTs its m14.log back (the host polls
+that file). Measured on the pod: curl works on the second entry and prints the share's file.
+
+Phases (same as 14/steps/install.py):
+  A  boot patched Recovery; wait for `STAGED` in the share's m14.log
+  B  boot the prepared disk; wait for the disk allocation to pass the prepare size and settle
+  C  boot Recovery again with FINALIZE on the share (picker-enabled boot.img); wait for `FINALIZED`
+  D  boot the installed disk; wait for easyvm-agent /healthz
+
+Inputs (environment):
+  EHYP, DISK, RECOVERY (raw image), BOOT, ROM, VARS, WORK, SHARE_DIR
+  INSTALL_TIMEOUT (default 14400), DISK_GB (default 128)
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+WORK = pathlib.Path(os.environ["WORK"])
+EHYP = os.environ["EHYP"]
+DISK = pathlib.Path(os.environ["DISK"])
+RECOVERY = pathlib.Path(os.environ["RECOVERY"])
+BOOT = pathlib.Path(os.environ["BOOT"])
+ROM = pathlib.Path(os.environ["ROM"])
+VARS = pathlib.Path(os.environ["VARS"])
+SHARE_DIR = pathlib.Path(os.environ["SHARE_DIR"])
+SHARE_PORT = int(os.environ.get("SHARE_PORT", "8080"))
+LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
+AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
+DISK_GB = int(os.environ.get("DISK_GB", "128"))
+BOOT_BUDGET = int(os.environ.get("BOOT_BUDGET", "1500"))
+INSTALL_BUDGET = int(os.environ.get("INSTALL_BUDGET", str(int(os.environ.get("INSTALL_TIMEOUT", "14400")))))
+APPLY_BUDGET = int(os.environ.get("APPLY_BUDGET", "3600"))
+FINALIZE_BUDGET = int(os.environ.get("FINALIZE_BUDGET", "1800"))
+AGENT_BUDGET = int(os.environ.get("AGENT_BUDGET", "1500"))
+
+PROC: subprocess.Popen | None = None
+
+
+def log(msg: str) -> None:
+    print("[ehyp-bake] " + msg, flush=True)
+
+
+def write_config(toml_path: pathlib.Path, *, recovery: bool, picker_boot: bool = False) -> None:
+    vars_dst = WORK / "macos.vars"
+    shutil.copyfile(VARS, vars_dst)
+    boot = WORK / "boot-finalize.img" if picker_boot else BOOT
+    usb = f'usb_disks = ["{RECOVERY}"]\n' if recovery else ""
+    toml = f"""machine = "q35"
+memory_mib = 12288
+memory_low_mib = 2048
+vcpus = 4
+irqchip = "kernel"
+mperf_fix = true
+timer_tick_us = 1000
+work_dir = "{WORK}"
+serial_log = "{WORK}/console.log"
+{usb}[display]
+device = "virtio-vga"
+ramfb = true
+sercon = true
+vnc = "127.0.0.1:6199"
+width = 1920
+height = 1080
+[firmware]
+code = "{ROM}"
+vars = "{vars_dst}"
+[[disks]]
+path = "{boot}"
+overlay = false
+[[disks]]
+path = "{DISK}"
+overlay = false
+[storage]
+controller = "virtio-blk"
+second_disk = "virtio-blk"
+[network]
+device = "virtio-net"
+mac = "52:54:00:56:4d:01"
+[share]
+listen = "127.0.0.1:{SHARE_PORT}"
+dir = "{SHARE_DIR}"
+[input]
+xhci = true
+xhci_ports = 8
+applesmc = true
+[acpi]
+madt_both = true
+cpus = true
+"""
+    toml_path.write_text(toml)
+
+
+def cmd(body: dict, timeout: float = 30.0) -> dict:
+    req = urllib.request.Request(
+        "http://%s/api/command" % LISTEN, data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode())
+
+
+def key(k: str) -> None:
+    try:
+        cmd({"command": "key", "key": k})
+    except Exception:
+        pass
+
+
+def click(x: int, y: int) -> None:
+    try:
+        cmd({"command": "click", "x": x, "y": y})
+    except Exception:
+        pass
+
+
+def screenshot():
+    try:
+        with urllib.request.urlopen("http://%s/api/screen.png" % LISTEN, timeout=30) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def frame_mean(png: bytes) -> tuple[float, tuple[int, int]]:
+    from PIL import Image
+    import numpy as np
+    im = Image.open(io.BytesIO(png)).convert("L")
+    a = np.asarray(im, dtype=np.uint8)
+    return float(a.mean()), im.size
+
+
+def start(recovery: bool, picker_boot: bool = False) -> None:
+    global PROC
+    stop()
+    toml = WORK / "machine.toml"
+    write_config(toml, recovery=recovery, picker_boot=picker_boot)
+    env = dict(os.environ)
+    env["RUST_LOG"] = "info"
+    logf = open(WORK / "ehyp.log", "ab")
+    PROC = subprocess.Popen(
+        [EHYP, "serve", "--config", str(toml), "--listen", LISTEN,
+         "--agent-listen", AGENT_LISTEN],
+        stdout=logf, stderr=subprocess.STDOUT, env=env)
+    # wait for the API to answer
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        time.sleep(1)
+        if PROC.poll() is not None:
+            raise SystemExit("ehyp exited early rc=%s" % PROC.returncode)
+        try:
+            urllib.request.urlopen("http://%s/api/state" % LISTEN, timeout=3).read()
+            return
+        except Exception:
+            pass
+    raise SystemExit("ehyp API never answered")
+
+
+def stop() -> None:
+    global PROC
+    if PROC is None:
+        return
+    try:
+        cmd({"command": "stop"}, timeout=10)
+    except Exception:
+        pass
+    try:
+        PROC.wait(timeout=20)
+    except Exception:
+        PROC.kill()
+        try:
+            PROC.wait(timeout=10)
+        except Exception:
+            pass
+    PROC = None
+    time.sleep(2)
+
+
+def share_put(name: str, data: bytes) -> None:
+    SHARE_DIR.mkdir(parents=True, exist_ok=True)
+    (SHARE_DIR / name).write_bytes(data)
+
+
+def read_log() -> str:
+    try:
+        return (SHARE_DIR / "m14.log").read_text(errors="replace")
+    except OSError:
+        return ""
+
+
+def wait_log(marker: str, budget: int, label: str) -> str:
+    start_t = time.time()
+    while time.time() - start_t < budget:
+        txt = read_log()
+        if any(line.strip().startswith(marker) for line in txt.splitlines()):
+            return txt
+        if PROC is not None and PROC.poll() is not None:
+            raise SystemExit("ehyp exited during %s rc=%s" % (label, PROC.returncode))
+        time.sleep(5)
+    raise SystemExit("timeout waiting for %r (%s); last log: %r" % (marker, label, read_log()[-400:]))
+
+
+def stage_share() -> None:
+    """Populate the host share with launch.sh, firstboot.sh, plists, account files, pkgs, agent."""
+    here = pathlib.Path(__file__).resolve().parent
+    steps = pathlib.Path(os.environ.get("MACOS_STEPS", "14/steps"))
+    acct = WORK / "account"
+    subprocess.run([sys.executable, str(steps / "make-account.py"), str(acct),
+                    os.environ.get("EASYVM_ADMIN_USER", "admin"),
+                    os.environ.get("EASYVM_ADMIN_PASS", "admin")], check=True)
+    share_put("launch.sh", (steps / "recovery" / "launch.sh").read_bytes())
+    share_put("m14-firstboot.sh", (steps / "recovery" / "firstboot.sh").read_bytes())
+    share_put("org.easyvm.firstboot.plist",
+              (steps / "recovery" / "org.easyvm.firstboot.plist").read_bytes())
+    share_put("m14-user.plist", (acct / "m14-user.plist").read_bytes())
+    share_put("m14-kcpassword", (acct / "m14-kcpassword").read_bytes())
+    for pkg in ("skipsetup.pkg", "admin.pkg"):
+        share_put(pkg, (steps / "recovery" / "pkg" / pkg).read_bytes())
+    agent = WORK / "easyvm-agent-macos-amd64"
+    if agent.exists():
+        share_put(agent.name, agent.read_bytes())
+    share_put("m14.log", b"")
+    log("staged payloads in %s" % SHARE_DIR)
+
+
+def make_picker_boot(src_boot: pathlib.Path, dst_boot: pathlib.Path) -> None:
+    """Enable OpenCore's Builtin picker (same rewrite as 14/steps/install.py's make_picker_boot)."""
+    EFI_START = 2048
+    EFI_SECTORS = 522207
+    shutil.copyfile(src_boot, dst_boot)
+    tmp_efi = dst_boot.with_suffix(".efi")
+    with open(dst_boot, "rb") as f:
+        f.seek(EFI_START * 512)
+        tmp_efi.write_bytes(f.read(EFI_SECTORS * 512))
+    cfg = subprocess.run(["mtype", "-i", str(tmp_efi), "::/EFI/OC/config.plist"],
+                         capture_output=True, check=True).stdout
+    doc = plistlib.loads(cfg)
+    b = doc["Misc"]["Boot"]
+    b["PickerMode"] = "Builtin"
+    b["ShowPicker"] = True
+    b["HideAuxiliary"] = False
+    b["Timeout"] = 120
+    out_cfg = dst_boot.with_suffix(".plist")
+    out_cfg.write_bytes(plistlib.dumps(doc))
+    subprocess.run(["mcopy", "-o", "-i", str(tmp_efi), str(out_cfg), "::/EFI/OC/config.plist"],
+                   check=True)
+    with open(dst_boot, "r+b") as f:
+        f.seek(EFI_START * 512)
+        f.write(tmp_efi.read_bytes())
+    tmp_efi.unlink(missing_ok=True)
+    out_cfg.unlink(missing_ok=True)
+
+
+def alloc_mib() -> int:
+    return int(subprocess.run(["du", "-B1", str(DISK)], capture_output=True, text=True)
+               .stdout.split()[0]) >> 20
+
+
+def main() -> int:
+    WORK.mkdir(parents=True, exist_ok=True)
+    if not DISK.exists():
+        subprocess.run(["truncate", "-s", f"{DISK_GB}G", str(DISK)], check=True)
+    stage_share()
+
+    # ---------------- PHASE A: Recovery, patch -> STAGED ----------------
+    log("PHASE A: boot patched Recovery")
+    start(recovery=True)
+    for _ in range(8):
+        time.sleep(5)
+        key("ret")
+    try:
+        wait_log("STAGED", INSTALL_BUDGET, "STAGED")
+    except SystemExit as e:
+        shot = screenshot()
+        if shot:
+            (WORK / "phaseA-fail.png").write_bytes(shot)
+        stop()
+        raise
+    log("STAGED; disk allocates %d MiB; settling 45s" % alloc_mib())
+    time.sleep(45)
+    stop()
+
+    # ---------------- PHASE B: apply ----------------
+    log("PHASE B: boot the prepared disk so Apple's installer applies the OS")
+    applied = 0
+    for attempt in range(4):
+        start(recovery=False)
+        for _ in range(6):
+            time.sleep(5)
+            key("ret")
+        t0 = time.time()
+        stable = 0
+        last = -1
+        grew = False
+        while time.time() - t0 < APPLY_BUDGET:
+            time.sleep(30)
+            mib = alloc_mib()
+            if mib >= 29500:
+                grew = True
+            if grew and mib == last:
+                stable += 1
+                if stable >= 8:
+                    break
+            else:
+                stable = 0
+            last = mib
+            if not grew and time.time() - t0 > 12 * 60:
+                break
+        applied = alloc_mib()
+        log("PHASE B attempt %d: disk %d MiB" % (attempt + 1, applied))
+        stop()
+        if applied >= 29500:
+            break
+    if applied < 29500:
+        raise SystemExit("PHASE B apply did not commit (disk %d MiB)" % applied)
+
+    # ---------------- PHASE C: finalize ----------------
+    log("PHASE C: boot Recovery (picker) to finalize the live Data volume")
+    make_picker_boot(BOOT, WORK / "boot-finalize.img")
+    share_put("FINALIZE", b"1\n")
+    start(recovery=True, picker_boot=True)
+    picked = False
+    t0 = time.time()
+    while time.time() - t0 < 420:
+        png = screenshot()
+        if not png:
+            time.sleep(3)
+            continue
+        try:
+            mean, (w, h) = frame_mean(png)
+        except Exception:
+            time.sleep(3)
+            continue
+        if w >= 1200 and 1.0 < mean < 60.0:
+            (WORK / "picker-finalize.png").write_bytes(png)
+            click(int(885 * w / 1920.0), int(543 * h / 1080.0))
+            time.sleep(2)
+            key("ret")
+            picked = True
+            log("selected macOS Base System in the boot picker (mean %.1f)" % mean)
+            break
+        time.sleep(3)
+    if not picked:
+        log("picker not detected; falling back to Return")
+        for _ in range(6):
+            time.sleep(5)
+            key("ret")
+    try:
+        wait_log("FINALIZED", FINALIZE_BUDGET, "FINALIZED")
+    except SystemExit:
+        shot = screenshot()
+        if shot:
+            (WORK / "phaseC-fail.png").write_bytes(shot)
+        stop()
+        raise
+    log("FINALIZED")
+    stop()
+
+    # ---------------- PHASE D: boot installed disk, wait for agent ----------------
+    log("PHASE D: boot the installed disk and wait for easyvm-agent")
+    start(recovery=False)
+    for _ in range(6):
+        time.sleep(5)
+        key("ret")
+    t0 = time.time()
+    agent_ok = False
+    info = ""
+    while time.time() - t0 < AGENT_BUDGET:
+        time.sleep(5)
+        try:
+            r = cmd({"command": "agent", "text": "/healthz"})
+            if r.get("ok"):
+                agent_ok = True
+                info = str(r.get("output", ""))
+                break
+        except Exception:
+            pass
+    shot = screenshot()
+    if shot:
+        (WORK / "screenshot.png").write_bytes(shot)
+    log("agent connected=%s info=%r" % (agent_ok, info[:120]))
+    stop()
+
+    state = {"booted": True, "agent_connected": agent_ok, "disk_mib": alloc_mib()}
+    (WORK / "state.json").write_text(json.dumps(state, indent=2))
+    (WORK / "booted").write_text("true")
+    print(json.dumps(state))
+    return 0 if agent_ok else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception as e:  # noqa: BLE001
+        try:
+            stop()
+        except Exception:
+            pass
+        print("::error::%s" % e)
+        sys.exit(1)
