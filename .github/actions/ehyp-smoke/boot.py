@@ -93,7 +93,7 @@ def write_config(family: str, toml_path: pathlib.Path) -> None:
         server2025 = ("server2025" in tag) or ("server-2025" in tag)
         storage = 'controller = "nvme"\n' if server2025 else 'controller = "virtio-blk"\n'
         irq = "allow_msi = true\nallow_intx_fallback = true\n" if server2025 else "allow_msi = false\nallow_intx_fallback = false\n"
-        toml = f"""machine = "pc"
+        toml = f"""machine = "q35"
 memory_mib = 4096
 vcpus = 2
 irqchip = "kernel"
@@ -123,7 +123,7 @@ xhci = true
         vars_src = fw / "macos.vars"
         vars_dst.write_bytes(vars_src.read_bytes())
         boot = fw / "boot.img"
-        toml = f"""machine = "pc"
+        toml = f"""machine = "q35"
 memory_mib = 12288
 memory_low_mib = 2048
 vcpus = 4
