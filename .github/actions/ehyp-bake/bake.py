@@ -69,6 +69,16 @@ def write_config(toml_path: pathlib.Path, *, recovery: bool, picker_boot: bool =
     shutil.copyfile(VARS, vars_dst)
     boot = WORK / "boot-finalize.img" if picker_boot else BOOT
     usb = f'usb_disks = ["{RECOVERY}"]\n' if recovery else ""
+    tap = os.environ.get("EHYP_TAP", "")
+    if tap:
+        # Real TAP on the host bridge: the installer downloads the macOS payload from Apple's CDN
+        # (swcdn.apple.com), which the in-process slirp cannot reach. The bridge also carries the
+        # host HTTP share at 172.30.0.1:<SHARE_PORT> and the reverse agent at 172.30.0.1:47590.
+        net = f'[network]\ndevice = "virtio-net"\nmac = "52:54:00:56:4d:01"\ntap = "{tap}"\nup = true\n'
+        share_listen = f"172.30.0.1:{SHARE_PORT}"
+    else:
+        net = '[network]\ndevice = "virtio-net"\nmac = "52:54:00:56:4d:01"\n'
+        share_listen = f"127.0.0.1:{SHARE_PORT}"
     toml = f"""machine = "q35"
 memory_mib = 12288
 memory_low_mib = 2048
@@ -97,11 +107,8 @@ overlay = false
 [storage]
 controller = "virtio-blk"
 second_disk = "virtio-blk"
-[network]
-device = "virtio-net"
-mac = "52:54:00:56:4d:01"
-[share]
-listen = "127.0.0.1:{SHARE_PORT}"
+{net}[share]
+listen = "{share_listen}"
 dir = "{SHARE_DIR}"
 [input]
 xhci = true

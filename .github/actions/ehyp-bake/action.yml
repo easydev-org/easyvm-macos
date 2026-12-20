@@ -75,9 +75,42 @@ runs:
       run: |
         set -euo pipefail
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full xorriso mtools dosfstools python3-pil python3-numpy >/dev/null
+        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full xorriso mtools dosfstools dnsmasq dmg2img iptables python3-pil python3-numpy >/dev/null
         test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
         sudo chmod 666 /dev/kvm
+
+    - name: host bridge + TAP + DHCP for the guest (real network for Apple's CDN)
+      id: net
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The installer downloads the macOS payload from swcdn.apple.com, which the in-process slirp
+        # cannot reach. Give the guest a real TAP on a host bridge with DHCP + NAT, exactly like the
+        # qemu macOS leg. The bridge carries the host HTTP share at 172.30.0.1:8080 and the reverse
+        # agent at 172.30.0.1:47590.
+        sudo ip link add br-ehyp type bridge 2>/dev/null || true
+        sudo ip addr add 172.30.0.1/24 dev br-ehyp 2>/dev/null || true
+        sudo ip link set br-ehyp up
+        sudo ip tuntap add dev qemutap0 mode tap user "$(id -un)" 2>/dev/null || true
+        sudo ip link set qemutap0 master br-ehyp
+        sudo ip link set qemutap0 up
+        # DNS: use the runner's resolver (resolv.conf first nameserver), not a public resolver the
+        # guest may not be able to reach through the runner's network.
+        DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+        cat | sudo tee /tmp/dnsmasq-ehyp.conf >/dev/null <<EOF
+        interface=br-ehyp
+        bind-interfaces
+        dhcp-range=172.30.0.2,172.30.0.99,255.255.255.0,12h
+        dhcp-option=option:router,172.30.0.1
+        dhcp-option=option:dns-server,${DNS}
+        dhcp-option=option:mtu,1450
+        port=0
+        dhcp-leasefile=/tmp/dnsmasq-ehyp.leases
+        EOF
+        sudo dnsmasq --conf-file=/tmp/dnsmasq-ehyp.conf --pid-file=/tmp/dnsmasq-ehyp.pid
+        sudo iptables -t nat -A POSTROUTING -s 172.30.0.0/24 ! -d 172.30.0.0/24 -j MASQUERADE
+        sudo sysctl -w net.ipv4.ip_forward=1 >/dev/null
+        echo "tap=qemutap0" >> "$GITHUB_OUTPUT"
 
     - name: resolve the ehyp binary
       id: ehyp
@@ -147,6 +180,7 @@ runs:
         WORK: ${{ inputs.artifacts_dir }}
         SHARE_DIR: ${{ inputs.artifacts_dir }}/share
         SHARE_PORT: "8080"
+        EHYP_TAP: ${{ steps.net.outputs.tap }}
         DISK_GB: ${{ inputs.disk_gb }}
         INSTALL_TIMEOUT: ${{ inputs.install_timeout_sec }}
         MACOS_STEPS: 14/steps
