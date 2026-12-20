@@ -152,7 +152,8 @@ overlay = false
 controller = "virtio-blk"
 second_disk = "virtio-blk"
 [network]
-device = "none"
+device = "virtio-net"
+mac = "52:54:00:56:4d:01"
 [input]
 xhci = true
 xhci_ports = 8
