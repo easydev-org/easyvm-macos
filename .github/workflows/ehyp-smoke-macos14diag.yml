@@ -59,6 +59,7 @@ jobs:
           boot_timeout_sec: ${{ inputs.boot_timeout_sec }}
           agent_timeout_sec: ${{ inputs.agent_timeout_sec }}
           ehyp_release: ${{ inputs.ehyp_release }}
+          ehyp_ref: ${{ inputs.ehyp_ref }}
           artifacts_dir: ehyp-smoke
 
       - name: upload the evidence (screenshot, console, ehyp log)

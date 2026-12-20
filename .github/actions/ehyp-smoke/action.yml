@@ -39,6 +39,10 @@ inputs:
       (/usr/local/bin/ehyp) or builds it from source.
     required: false
     default: ''
+  ehyp_ref:
+    description: 'The easy-hypervisor git ref to build from source when ehyp_release is empty.'
+    required: false
+    default: 'feat/win-mac-on-main'
   artifacts_dir:
     description: 'Where to put the evidence (screenshot.png, console.log, ehyp.log, state.json).'
     required: false
@@ -72,6 +76,7 @@ runs:
       shell: bash
       env:
         EHYP_RELEASE: ${{ inputs.ehyp_release }}
+        EHYP_REF: ${{ inputs.ehyp_ref }}
       run: |
         set -euo pipefail
         if [ -x /usr/local/bin/ehyp ] && [ -z "$EHYP_RELEASE" ]; then
