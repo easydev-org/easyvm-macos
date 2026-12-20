@@ -42,7 +42,7 @@ import urllib.request
 WORK = pathlib.Path(os.environ["WORK"])
 EHYP = os.environ["EHYP"]
 DISK = pathlib.Path(os.environ["DISK"])
-RECOVERY = pathlib.Path(os.environ["RECOVERY"])
+RECOVERY_SRC = pathlib.Path(os.environ["RECOVERY"])  # the Apple Recovery DMG (patched in WORK)
 BOOT = pathlib.Path(os.environ["BOOT"])
 ROM = pathlib.Path(os.environ["ROM"])
 VARS = pathlib.Path(os.environ["VARS"])
@@ -64,11 +64,28 @@ def log(msg: str) -> None:
     print("[ehyp-bake] " + msg, flush=True)
 
 
-def write_config(toml_path: pathlib.Path, *, recovery: bool, picker_boot: bool = False) -> None:
+def prepare_recovery() -> pathlib.Path:
+    """Patch the Apple Recovery DMG (rc.cdrom.sh -> HTTP-share bootstrap) and convert it to the raw
+    HFS disk image the guest sees on USB mass-storage. The patch is applied to the DMG's compressed
+    blkx chunks (the same patch 14/steps/install.py applies for qemu), then dmg2img expands it."""
+    raw = WORK / "recovery.raw"
+    dmg = WORK / "recovery.dmg"
+    shutil.copyfile(RECOVERY_SRC, dmg)
+    steps = pathlib.Path(os.environ.get("MACOS_STEPS", "14/steps")).resolve()
+    sys.path.insert(0, str(steps))
+    from patch_recovery import patch_image  # noqa: E402
+    patch_image(str(dmg))
+    subprocess.run(["dmg2img", str(dmg), str(raw)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    log("patched recovery -> %s (%d bytes)" % (raw, raw.stat().st_size))
+    return raw
+
+
+def write_config(toml_path: pathlib.Path, recovery: bool, picker_boot: bool = False) -> None:
     vars_dst = WORK / "macos.vars"
     shutil.copyfile(VARS, vars_dst)
     boot = WORK / "boot-finalize.img" if picker_boot else BOOT
-    usb = f'usb_disks = ["{RECOVERY}"]\n' if recovery else ""
+    usb = f'usb_disks = ["{WORK / "recovery.raw"}"]\n' if recovery else ""
     tap = os.environ.get("EHYP_TAP", "")
     if tap:
         # Real TAP on the host bridge: the installer downloads the macOS payload from Apple's CDN
@@ -290,6 +307,7 @@ def main() -> int:
     if not DISK.exists():
         subprocess.run(["truncate", "-s", f"{DISK_GB}G", str(DISK)], check=True)
     stage_share()
+    prepare_recovery()
 
     # ---------------- PHASE A: Recovery, patch -> STAGED ----------------
     log("PHASE A: boot patched Recovery")

@@ -161,9 +161,8 @@ runs:
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$ROM_TAG" "$d/macos.rom" 8
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$VARS_TAG" "$d/macos.vars" 8
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$AGENT_TAG" "$d/easyvm-agent-macos-amd64" 8
-        # Recovery is a compressed DMG; the guest needs the raw disk image on USB mass-storage.
+        # Recovery is a compressed DMG; bake.py patches it and converts it to a raw HFS image.
         sudo apt-get install -y --no-install-recommends dmg2img >/dev/null
-        dmg2img "$d/recovery.dmg" "$d/recovery.raw" >/dev/null
         ls -la "$d"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
 
@@ -173,7 +172,7 @@ runs:
       env:
         EHYP: ${{ steps.ehyp.outputs.bin }}
         DISK: ${{ inputs.artifacts_dir }}/disk.raw
-        RECOVERY: ${{ steps.assets.outputs.dir }}/recovery.raw
+        RECOVERY: ${{ steps.assets.outputs.dir }}/recovery.dmg
         BOOT: ${{ steps.assets.outputs.dir }}/boot.img
         ROM: ${{ steps.assets.outputs.dir }}/macos.rom
         VARS: ${{ steps.assets.outputs.dir }}/macos.vars
