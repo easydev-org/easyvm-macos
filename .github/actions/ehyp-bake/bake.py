@@ -327,7 +327,7 @@ def main() -> int:
     prepare_recovery()
 
     # ---------------- PHASE A: Recovery, patch -> STAGED ----------------
-    if START_PHASE in ("A", "B"):
+    if START_PHASE == "A":
         log("PHASE A: boot patched Recovery")
         start(recovery=True)
         for _ in range(8):
@@ -405,7 +405,10 @@ def main() -> int:
                             bright = 0
                     except Exception:
                         pass
-                if not grew and time.time() - t0 > 12 * 60:
+                # The apply takes ~13-14 minutes on this host (STAGED -> Setup Assistant measured
+                # 05:03:27 -> 05:16:48). The old 12-minute stall cutoff broke out BEFORE the Setup
+                # Assistant appeared and restarted the installer forever. Give it 30 minutes.
+                if not grew and time.time() - t0 > 30 * 60:
                     break
             applied = alloc_mib()
             log("PHASE B attempt %d: disk %d MiB committed=%s" % (attempt + 1, applied, committed))
