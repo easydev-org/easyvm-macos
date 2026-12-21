@@ -236,12 +236,18 @@ def read_log() -> str:
 
 def wait_log(marker: str, budget: int, label: str) -> str:
     start_t = time.time()
+    last_print = 0.0
     while time.time() - start_t < budget:
         txt = read_log()
         if any(line.strip().startswith(marker) for line in txt.splitlines()):
             return txt
         if PROC is not None and PROC.poll() is not None:
             raise SystemExit("ehyp exited during %s rc=%s" % (label, PROC.returncode))
+        now = time.time()
+        if now - last_print >= 60:
+            last_print = now
+            tail = " | ".join(txt.strip().splitlines()[-3:])[-240:]
+            log("waiting for %s (%ds): %s" % (marker, int(now - start_t), tail or "(m14.log empty)"))
         time.sleep(5)
     raise SystemExit("timeout waiting for %r (%s); last log: %r" % (marker, label, read_log()[-400:]))
 
@@ -342,6 +348,8 @@ def main() -> int:
         while time.time() - t0 < APPLY_BUDGET:
             time.sleep(30)
             mib = alloc_mib()
+            if int(time.time() - t0) % 300 < 30:
+                log("PHASE B: disk allocates %d MiB (%ds)" % (mib, int(time.time() - t0)))
             if mib >= 29500:
                 grew = True
             if grew and mib == last:
