@@ -27,12 +27,21 @@ echo "=== slim start $(date) V=$V WP=$WP ==="
 SD=/usr/local/lib/ssvtest
 MNT=/private/tmp/slim
 
-# 1 - softwareupdated must not revert the volume
+# 1 - softwareupdated must not revert the volume. It reverts a broken-seal system volume to the
+# com.apple.os.update snapshot ~22 s after boot; launchd may restart it right after a kill (the
+# disable only takes effect on the next boot), so keep killing it for the whole run.
 /bin/launchctl bootout system/com.apple.mobile.softwareupdated 2>&1
 /bin/launchctl disable system/com.apple.mobile.softwareupdated 2>&1
 for p in $(/bin/ps ax -o pid,comm | /usr/bin/awk '/softwareupdated/{print $1}'); do
   /bin/kill -9 "$p" 2>/dev/null
 done
+( while :; do
+    for p in $(/bin/ps ax -o pid,comm | /usr/bin/awk '/softwareupdated/{print $1}'); do
+      /bin/kill -9 "$p" 2>/dev/null
+    done
+    /bin/sleep 1
+  done ) >/dev/null 2>&1 &
+KILLER=$!
 
 # 2 - writable mount of the system volume
 /sbin/umount "/Volumes/Macintosh HD" 2>/dev/null
@@ -188,5 +197,6 @@ PLIST
 /bin/chmod 644 /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
 /usr/sbin/chown 0:0 /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
 /bin/sync; /bin/sync
+/bin/kill "$KILLER" 2>/dev/null
 echo "=== slim done $(date) ==="
 /sbin/shutdown -h now
