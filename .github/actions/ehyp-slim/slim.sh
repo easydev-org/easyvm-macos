@@ -1,0 +1,116 @@
+#!/bin/sh
+# TRIM A BOOTED macOS 14 / 15 / 26 SYSTEM VOLUME, INSIDE THE GUEST, AS ROOT.
+#
+# Run through the reverse easyvm-agent (`/exec`) from slim.py after the disk was booted with the
+# patched OpenCore boot.img (csr-active-config=0x87f + amfi_get_out_of_my_way=1).
+#
+# Steps (the recipe measured on the pod):
+#   1  stop com.apple.mobile.softwareupdated FIRST. It reverts a broken-seal system volume to the
+#      com.apple.os.update snapshot ~22 s after boot; left running it undoes every edit below.
+#   2  mount the sealed system volume writable (nobrowse) at /private/tmp/slim
+#   3  delete the bundled bloatware apps, Templates, man, vim
+#   4  replace Desktop Pictures with the ONE static abstract wallpaper for this release
+#   5  clean Data (sleepimage, caches, containers, Metadata, hibernate off, lock screen off)
+#   6  create a new sealed snapshot with bless, tag it as the boot snapshot
+#   7  install the cleaned Dock plist (Safari + System Settings + Downloads only)
+#
+# usage: slim.sh <14|15|26> <wallpaper-filename>
+V="$1"
+WP="$2"
+LOG=/var/log/easyvm-slim.log
+exec >>"$LOG" 2>&1
+echo "=== slim start $(date) V=$V WP=$WP ==="
+SD=/usr/local/lib/ssvtest
+MNT=/private/tmp/slim
+
+# 1 - softwareupdated must not revert the volume
+/bin/launchctl bootout system/com.apple.mobile.softwareupdated 2>&1
+/bin/launchctl disable system/com.apple.mobile.softwareupdated 2>&1
+for p in $(/bin/ps ax -o pid,comm | /usr/bin/awk '/softwareupdated/{print $1}'); do
+  /bin/kill -9 "$p" 2>/dev/null
+done
+
+# 2 - writable mount of the system volume
+/sbin/umount "/Volumes/Macintosh HD" 2>/dev/null
+/bin/mkdir -p "$MNT"
+/sbin/mount_apfs -o nobrowse,rw /dev/disk2s4 "$MNT" 2>&1
+echo "mount rc=$?"
+if ! /usr/bin/touch "$MNT/.wtest" 2>/dev/null; then
+  echo "NOT WRITABLE - aborting"
+  exit 1
+fi
+/bin/rm -f "$MNT/.wtest"
+echo "--- snapshots before ---"
+/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
+
+# 3 - apps / templates / man / vim
+for a in "App Store" "Apps" "Automator" "Books" "Calculator" "Calendar" "Chess" "Clock" "Contacts" \
+  "Dictionary" "FaceTime" "FindMy" "Font Book" "Freeform" "Games" "Home" "Image Capture" \
+  "Image Playground" "Journal" "Launchpad" "Mail" "Maps" "Messages" "Mission Control" "Music" "News" \
+  "Notes" "Passwords" "Phone" "Photo Booth" "Photos" "Podcasts" "Preview" "QuickTime Player" \
+  "Reminders" "Shortcuts" "Siri" "Stickies" "Stocks" "TV" "TextEdit" "Time Machine" "Tips" \
+  "VoiceMemos" "Weather" "iPhone Mirroring"; do
+  [ -d "$MNT/System/Applications/$a.app" ] && /bin/rm -rf "$MNT/System/Applications/$a.app" && echo "DEL $a"
+done
+for a in "Activity Monitor" "AirPort Utility" "Audio MIDI Setup" "Bluetooth File Exchange" \
+  "Boot Camp Assistant" "ColorSync Utility" "Console" "Digital Color Meter" "Grapher" "Magnifier" \
+  "Keychain Access" "Migration Assistant" "Print Center" "Screen Sharing" "Screenshot" \
+  "Script Editor" "System Information" "VoiceOver Utility"; do
+  [ -d "$MNT/System/Applications/Utilities/$a.app" ] && /bin/rm -rf "$MNT/System/Applications/Utilities/$a.app" && echo "DEL U/$a"
+done
+echo "CHECK apps: $(/bin/ls "$MNT/System/Applications" 2>&1 | tr '\n' ' ')"
+for p in "System/Library/Templates" "usr/share/man" "usr/share/vim"; do
+  [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
+done
+
+# 4 - one static abstract wallpaper for this release
+DP="$MNT/System/Library/Desktop Pictures"
+if [ -d "$DP" ]; then
+  /bin/rm -rf "$DP"/* "$DP"/.thumbnails "$DP"/.wallpapers "$DP"/.orderedPictures.plist 2>&1
+  /bin/cp "$SD/wallpaper" "$DP/$WP" 2>&1 && echo "RESTORED $WP"
+  /bin/ls -la "$DP" 2>&1
+else
+  echo "DP MISSING"
+fi
+
+# 5 - Data cleanup (live Data volume is mounted at /System/Volumes/Data)
+/bin/rm -f /private/var/vm/sleepimage 2>&1 && echo "DEL sleepimage"
+/usr/bin/plutil -replace 'Hibernate Mode' -integer 0 /Library/Preferences/com.apple.PowerManagement.plist 2>&1
+/usr/bin/plutil -replace autoLoginUserScreenLocked -bool NO /Library/Preferences/com.apple.loginwindow.plist 2>&1
+/bin/rm -rf /Library/Caches/* /Users/admin/Library/Caches/* 2>&1
+/bin/rm -rf /private/var/folders/*/*/C 2>/dev/null
+/bin/rm -rf /Users/admin/Library/Metadata /Users/admin/Library/Stickers /Users/admin/Library/Finance \
+  /Users/admin/Library/Trial 2>&1
+/bin/rm -rf "/Users/admin/Library/Group Containers"/* "/Users/admin/Library/Containers"/* 2>&1
+/bin/rm -rf "$MNT/System/Library/Caches"/* 2>/dev/null
+/bin/sync; /bin/sync
+
+# 6 - new sealed boot snapshot
+/usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --bootefi --create-snapshot 2>&1
+echo "bless rc=$?"
+T=/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot
+C=$(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
+  awk '/com\.apple\.bless\./{n=$2} /XID:/{x=$2; if(n!=""){print x" "n; n=""}}' |
+  sort -n | tail -1 | awk '{print $2}')
+echo "C=$C"
+if [ -n "$C" ]; then
+  "$T" -r "$C" -v "$MNT" 2>&1
+  echo "retag rc=$?"
+fi
+echo "--- snapshots after ---"
+/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
+
+# 7 - cleaned Dock (Safari + System Settings + Downloads): replace admin's dock plist directly,
+# exactly as done on the pod; the next login reads it.
+if [ -f "$SD/dock.plist" ]; then
+  /bin/cp -f "$SD/dock.plist" /Users/admin/Library/Preferences/com.apple.dock.plist 2>&1
+  echo "dock cp rc=$?"
+  /usr/sbin/chown 501:staff /Users/admin/Library/Preferences/com.apple.dock.plist 2>&1
+  /bin/chmod 600 /Users/admin/Library/Preferences/com.apple.dock.plist 2>&1
+  /usr/bin/plutil -p /Users/admin/Library/Preferences/com.apple.dock.plist 2>&1 | grep -iE "file-label" | head
+fi
+
+/sbin/umount "$MNT" 2>&1
+/bin/rm -rf "$SD" 2>/dev/null
+/bin/sync; /bin/sync
+echo "=== slim done $(date) ==="

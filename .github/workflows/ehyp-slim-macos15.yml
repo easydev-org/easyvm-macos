@@ -1,0 +1,92 @@
+name: ehyp-slim-macos15
+
+# SLIM THE PUBLISHED macOS 15 (Sequoia) DISK INTO A VM-ONLY IMAGE WITH easy-hypervisor (ehyp).
+#
+# Boots the published `macos15-from14` disk with ehyp and the OpenCore firmware patched for
+# csr-active-config=0x87f (SIP + authenticated-root off) and amfi_get_out_of_my_way=1, waits for the
+# reverse easyvm-agent, then runs the slim recipe inside the guest:
+#   * remove the bundled bloatware apps, Templates, man, vim (keep Finder, Safari, System Settings,
+#     Disk Utility, Terminal)
+#   * replace System/Library/Desktop Pictures with the ONE static abstract colour-wave wallpaper of
+#     this release (Sonoma Light / Sequoia Light / Tahoe Light)
+#   * clean Data (sleepimage, caches, containers, hibernate off, lock screen off)
+#   * create a new sealed boot snapshot and tag it as the boot snapshot
+#   * replace the Dock plist with a cleaned one (Safari + System Settings + Downloads)
+# It then reboots into the new snapshot, sets the wallpaper with JXA
+# (NSWorkspace.setDesktopImageURL as user 501), screenshots the desktop, compares it with the
+# wallpaper reference thumbnail, shuts the guest down and publishes the slimmed disk under
+# `macos15-slim` by default (never touching the source tag).
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "the PUBLISHED macOS 15 (Sequoia) disk to slim"
+        default: "macos15-from14"
+      disks_repository:
+        description: "the ghcr repository that holds the source disk and receives the slimmed disk"
+        default: "easydev-org/easyvm-macos"
+      boot_tag:
+        description: "the ghcr tag holding OpenCore boot.img"
+        default: "macos-firmware-15-boot"
+      rom_tag:
+        description: "the ghcr tag holding macos.rom"
+        default: "macos-firmware-15-rom"
+      vars_tag:
+        description: "the ghcr tag holding the macos.vars template"
+        default: "macos-firmware-15-vars"
+      publish_tag:
+        description: "tag to publish the slimmed disk under (empty = do not publish)"
+        default: "macos15-slim"
+      ehyp_release:
+        description: "the easy-hypervisor release tag to install (empty = build from source at ehyp_ref)"
+        default: ""
+      ehyp_ref:
+        description: "the easy-hypervisor git ref to build when ehyp_release is empty"
+        default: "feat/win-mac-on-main"
+
+concurrency:
+  group: ehyp-slim-macos15
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  slim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: slim the disk with ehyp and verify the wallpaper
+        id: slim
+        uses: ./.github/actions/ehyp-slim
+        with:
+          version: "15"
+          disk_repository: ${{ inputs.disks_repository }}
+          from_tag: ${{ inputs.from_tag }}
+          boot_tag: ${{ inputs.boot_tag }}
+          rom_tag: ${{ inputs.rom_tag }}
+          vars_tag: ${{ inputs.vars_tag }}
+          publish_tag: ${{ inputs.publish_tag }}
+          ehyp_release: ${{ inputs.ehyp_release }}
+          ehyp_ref: ${{ inputs.ehyp_ref }}
+          artifacts_dir: ehyp-slim
+
+      - name: upload the evidence (screenshot, console, ehyp log, state)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ehyp-slim-macos15
+          path: |
+            ehyp-slim/screenshot.png
+            ehyp-slim/console.log
+            ehyp-slim/ehyp.log
+            ehyp-slim/state.json
+            ehyp-slim/source-fail.png
+            ehyp-slim/slimmed-fail.png
+          if-no-files-found: warn
+          retention-days: 14
