@@ -450,18 +450,46 @@ def main() -> int:
             if w >= 1200 and mean < 60.0 and 2000 < px < 100_000:
                 (WORK / "picker-finalize.png").write_bytes(png)
                 time.sleep(1)
-                for k in ("down", "down", "ret"):
-                    key(k)
-                    time.sleep(2)
+                # Select item 3 (macOS Base System (external)) from item 1: TWO downs. A keypress can
+                # be lost (MEASURED: one down registered -> item 2 "Recovery 14.8.9 (dmg)" booted the
+                # stock Recovery menu instead), so verify each down moved the highlight by comparing
+                # the frame and retry until it does.
+                def frame_diff(a: bytes, b: bytes) -> float:
+                    from PIL import Image
+                    import numpy as np
+                    x = np.asarray(Image.open(io.BytesIO(a)).convert("L"), dtype=np.int16)
+                    y = np.asarray(Image.open(io.BytesIO(b)).convert("L"), dtype=np.int16)
+                    return float(np.abs(x - y).mean())
+
+                prev = png
+                moves = 0
+                for _ in range(12):
+                    if moves >= 2:
+                        break
+                    key("down")
+                    time.sleep(1.5)
+                    cur = screenshot()
+                    if not cur:
+                        continue
+                    if frame_diff(prev, cur) > 0.002:
+                        moves += 1
+                        prev = cur
+                    else:
+                        time.sleep(1.0)
+                if moves < 2:
+                    log("picker: only %d of 2 DOWN moves registered; aborting phase C" % moves)
+                    stop()
+                    raise SystemExit("could not select macOS Base System in the OpenCore picker")
+                key("ret")
                 picked = True
-                log("selected macOS Base System in the OpenCore text picker (mean %.1f, %d px)" % (mean, px))
+                log("selected macOS Base System in the OpenCore text picker (mean %.1f, %d px, %d moves)"
+                    % (mean, px, moves))
                 break
             time.sleep(3)
         if not picked:
-            log("picker not detected; falling back to DOWN/DOWN/RETURN")
-            for k in ("down", "down", "ret"):
-                time.sleep(2)
-                key(k)
+            log("picker not detected; aborting phase C")
+            stop()
+            raise SystemExit("OpenCore picker not detected")
         try:
             wait_log("FINALIZED", FINALIZE_BUDGET, "FINALIZED")
         except SystemExit:
