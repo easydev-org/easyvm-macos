@@ -462,36 +462,55 @@ def main() -> int:
                 # be lost (MEASURED: one down registered -> item 2 "Recovery 14.8.9 (dmg)" booted the
                 # stock Recovery menu instead), so verify each down moved the highlight by comparing
                 # the frame and retry until it does.
-                def frame_diff(a: bytes, b: bytes) -> float:
+                def selected_row(png_bytes: bytes) -> int | None:
+                    # The highlighted row is prefixed with "* " at column 0 of the text menu (rows at
+                    # y = 38, 54, 70, 86, 102: items 1..5). MEASURED on a 128 GiB disk CI run: the
+                    # highlight moved 1 -> 2 but the second DOWN was lost in the black frame, and the
+                    # frame-diff retry kept counting the SAME highlight change again (prev was only
+                    # updated on a diff), so it pressed RETURN on item 2 "Recovery 14.8.9 (dmg)" and
+                    # booted the stock Recovery (Setup Assistant). Read the star row instead.
                     from PIL import Image
                     import numpy as np
-                    x = np.asarray(Image.open(io.BytesIO(a)).convert("L"), dtype=np.int16)
-                    y = np.asarray(Image.open(io.BytesIO(b)).convert("L"), dtype=np.int16)
-                    return float(np.abs(x - y).mean())
+                    x = np.asarray(Image.open(io.BytesIO(png_bytes)).convert("L"))
+                    for i, y0 in enumerate((38, 54, 70, 86, 102), start=1):
+                        if int((x[y0 - 2:y0 + 12, 0:14] > 60).sum()) > 5:
+                            return i
+                    return None
 
-                prev = png
-                moves = 0
-                for _ in range(12):
-                    if moves >= 2:
+                row = selected_row(png)
+                log("picker: selected row %s" % row)
+                for _ in range(16):
+                    if row is None:
+                        cur = screenshot()
+                        if cur:
+                            row = selected_row(cur)
+                            if row is not None:
+                                log("picker: selected row %s" % row)
+                        if row is None:
+                            time.sleep(1.5)
+                            continue
+                    if row >= 3:
                         break
                     key("down")
                     time.sleep(1.5)
                     cur = screenshot()
                     if not cur:
                         continue
-                    if frame_diff(prev, cur) > 0.002:
-                        moves += 1
+                    new_row = selected_row(cur)
+                    if new_row is not None and new_row != row:
+                        row = new_row
                         prev = cur
+                        log("picker: selected row %d" % row)
                     else:
                         time.sleep(1.0)
-                if moves < 2:
-                    log("picker: only %d of 2 DOWN moves registered; aborting phase C" % moves)
+                if row != 3:
+                    log("picker: selected row %s, wanted 3 (macOS Base System)" % row)
                     stop()
                     raise SystemExit("could not select macOS Base System in the OpenCore picker")
                 key("ret")
                 picked = True
-                log("selected macOS Base System in the OpenCore text picker (mean %.1f, %d px, %d moves)"
-                    % (mean, px, moves))
+                log("selected macOS Base System in the OpenCore text picker (mean %.1f, %d px, row %s)"
+                    % (mean, px, row))
                 break
             time.sleep(3)
         if not picked:

@@ -77,6 +77,51 @@ for p in "System/Library/Templates" "usr/share/man" "usr/share/vim"; do
 done
 # iOSSupport (iOS app compatibility layer) is not needed in a VM.
 [ -e "$MNT/System/iOSSupport" ] && /bin/rm -rf "$MNT/System/iOSSupport" && echo "DEL iOSSupport"
+# VM-unneeded frameworks (Siri/avatar/slideshow/tone/screen-reader, Ruby, OpenCL, MetalPerformanceShaders,
+# SoundAnalysis, PHASE, CreateML, handwriting/visual-intelligence). NOT touched: Vision, MediaAnalysis,
+# VisionCore, TextRecognition, CVNLP, CoreFP, TTS, CoreEmoji, CoreImage, LinguisticData - deleting
+# those broke WallpaperAgent decoding or mds_stores on the pod.
+for p in \
+  "System/Library/Frameworks/Ruby.framework" \
+  "System/Library/Frameworks/OpenCL.framework" \
+  "System/Library/Frameworks/MetalPerformanceShaders.framework" \
+  "System/Library/Frameworks/SoundAnalysis.framework" \
+  "System/Library/Frameworks/PHASE.framework" \
+  "System/Library/Frameworks/CreateML.framework" \
+  "System/Library/Frameworks/CreateMLComponents.framework" \
+  "System/Library/PrivateFrameworks/SiriUI.framework" \
+  "System/Library/PrivateFrameworks/AvatarKitContent.framework" \
+  "System/Library/PrivateFrameworks/Slideshows.framework" \
+  "System/Library/PrivateFrameworks/ToneLibrary.framework" \
+  "System/Library/PrivateFrameworks/ScreenReader.framework" \
+  "System/Library/PrivateFrameworks/CoreHandwriting.framework" \
+  "System/Library/PrivateFrameworks/VisualIntelligence.framework" \
+  "System/Library/PrivateFrameworks/FRC.framework" \
+  "System/Library/PrivateFrameworks/ANSTKit.framework"; do
+  [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
+done
+# Non-virtio GPU drivers / Afterburner (the VM only uses virtio-vga; the prelinked kernel collection
+# stays as shipped, so removing the standalone bundles only frees the files).
+for p in \
+  "System/Library/Extensions/AppleAfterburner.kext" \
+  "System/Library/Extensions/AMDRadeonX5000MTLDriver.bundle" \
+  "System/Library/Extensions/AMDRadeonX6000MTLDriver.bundle" \
+  "System/Library/Extensions/AMDRadeonX5000Shared.bundle" \
+  "System/Library/Extensions/AGXMetalG15X_M1.bundle" \
+  "System/Library/Extensions/AGXMetalG16G_A0.bundle" \
+  "System/Library/Extensions/AGXMetalG15G_B0.bundle" \
+  "System/Library/Extensions/AGXMetalG16X.bundle" \
+  "System/Library/Extensions/AGXMetalG16G_B0.bundle" \
+  "System/Library/Extensions/AGXMetalG15X_M2.bundle" \
+  "System/Library/Extensions/AGXMetalG15X_M0.bundle" \
+  "System/Library/Extensions/AGXMetalG15G_C0.bundle" \
+  "System/Library/Extensions/AGXMetalG14X.bundle" \
+  "System/Library/Extensions/AGXMetalG14G.bundle" \
+  "System/Library/Extensions/AGXMetalG13X.bundle" \
+  "System/Library/Extensions/AGXMetal13_3.bundle" \
+  "System/Library/Extensions/AppleIntelGraphicsShared.bundle"; do
+  [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
+done
 # System/Library/AssetsV2 lives on the DATA volume (firmlink), NOT in the sealed System mount, so
 # the $MNT checks above skip it. Delete the big optional mobile assets on the Data side too:
 # dictionaries (1.3 GB), language fonts (1.0 GB), TTS/Spotlight/Preinstalled assets. Keep
