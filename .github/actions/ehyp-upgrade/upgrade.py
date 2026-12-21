@@ -58,7 +58,6 @@ memory_low_mib = 2048
 vcpus = 4
 irqchip = "kernel"
 mperf_fix = true
-timer_tick_us = 1000
 work_dir = "{WORK}"
 serial_log = "{WORK}/console.log"
 [cpu_features]
