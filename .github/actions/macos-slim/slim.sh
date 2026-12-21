@@ -89,35 +89,44 @@ fi
 /bin/rm -rf "$MNT/System/Library/Caches"/* 2>/dev/null
 /bin/sync; /bin/sync
 
-# 6 - new sealed boot snapshot
+# 6 - new sealed boot snapshot.
+# The source disk may already carry several com.apple.bless.* snapshots; the NEW one is the highest
+# XID, so pick that (picking head -1 retagged an old one and the real new snapshot was then deleted
+# by step 6b, which reverted the volume to os.update).
 /usr/sbin/bless --folder "$MNT/System/Library/CoreServices" --bootefi --create-snapshot 2>&1
 echo "bless rc=$?"
 T=/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot
-C=$(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
-  awk '/com\.apple\.bless\./{n=$2} /XID:/{x=$2; if(n!=""){print x" "n; n=""}}' |
-  sort -n | tail -1 | awk '{print $2}')
+snap_list() {
+  /usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
+    awk '/Name:/{n=$2} /XID:/{if(n!=""){print $2" "n; n=""}}' | sort -n
+}
+C=$(snap_list | awk '$2 ~ /^com\.apple\.bless\./{print $2}' | tail -1)
 echo "C=$C"
-if [ -n "$C" ]; then
-  "$T" -r "$C" -v "$MNT" 2>&1
-  echo "retag rc=$?"
+if [ -z "$C" ]; then
+  echo "no new bless snapshot created; aborting"
+  exit 1
 fi
+"$T" -r "$C" -v "$MNT" 2>&1
+echo "retag rc=$?"
 echo "--- snapshots after ---"
-/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
-
-# 6b - delete every other snapshot (old os.update / old bless). They still reference the pre-trim
-# system blocks, so leaving them keeps the disk bloated. The new boot snapshot is the one marked
-# "Will root to (boot from) this snapshot".
+snap_list
 BOOT=$(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
   awk '/Name:/{n=$2} /Will root/{print n}' | head -1)
-echo "keep boot snapshot: $BOOT"
-for S in $(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
-  sed -nE 's/^[| ]*Name:[[:space:]]+([^[:space:]]+).*/\1/p'); do
-  [ "$S" = "$BOOT" ] && continue
+echo "boot snapshot: $BOOT"
+if [ "$BOOT" != "$C" ]; then
+  echo "boot snapshot is not the new one ($C); refusing to delete anything"
+  exit 1
+fi
+
+# 6b - delete every other snapshot (old os.update / old bless). They still reference the pre-trim
+# system blocks, so leaving them keeps the disk bloated.
+for S in $(snap_list | awk '{print $2}'); do
+  [ "$S" = "$C" ] && continue
   /usr/sbin/diskutil apfs deleteSnapshot /dev/disk2s4 -name "$S" 2>&1
   echo "deleteSnapshot $S rc=$?"
 done
 echo "--- snapshots final ---"
-/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
+snap_list
 /bin/sync; /bin/sync
 
 # 7 - cleaned Dock (Safari + System Settings + Downloads): replace admin's dock plist directly,
