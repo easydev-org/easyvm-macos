@@ -6,7 +6,7 @@ easyvm-windows / easyvm-macos disks run `easyvm-agent -connect 172.30.0.1:47590`
 scheduled task / a macOS LaunchDaemon), so the agent dials the host and ehyp accepts it in-process.
 The host asks over the same control API the daemon already exposes:
 
-    POST /api/command {"command":"agent","agent_path":"/healthz"}
+    POST /api/command {"command":"agent","text":"/healthz"}
 
 A connected agent answers `{"ok":true,"output":...,"status":200}`; until it dials, the daemon
 answers `{"ok":false,"error":"the guest agent has not connected yet ..."}`.
@@ -42,7 +42,8 @@ def main() -> int:
     info = ""
     while time.time() - started < TIMEOUT:
         try:
-            r = cmd({"command": "agent", "agent_path": "/healthz"})
+            # `text` is the path field (agent_path was rejected/ignored after the typed wire schema)
+            r = cmd({"command": "agent", "text": "/healthz"})
             if r.get("ok"):
                 connected = True
                 info = str(r.get("output", ""))

@@ -66,6 +66,30 @@ echo "CHECK apps: $(/bin/ls "$MNT/System/Applications" 2>&1 | tr '\n' ' ')"
 for p in "System/Library/Templates" "usr/share/man" "usr/share/vim"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
+# Optional system assets that are safe to drop (measured on the pod): language font assets,
+# Assistant, CoreImage filters, Components, Perl, SpeechBase, Photos, Automator, ScreenReader,
+# OnBoardingBundles, ImagingNetworks, QuickLook, Tcl. NOT touched: LinguisticData, Vision,
+# MediaAnalysis, VisionCore, TextRecognition, CVNLP, CoreFP, TTS, GPU/Metal, Ruby, CreateML, PHASE,
+# SoundAnalysis (deleting those broke mds_stores or WallpaperAgent decoding on the pod).
+for p in \
+  "System/Library/AssetsV2/com_apple_MobileAsset_Font7" \
+  "System/Library/AssetsV2/com_apple_MobileAsset_TTSAXResourceModelAssets" \
+  "System/Library/AssetsV2/PreinstalledAssetsV2" \
+  "System/Library/AssetsV2/com_apple_MobileAsset_SpotlightResources" \
+  "System/Library/Assistant" \
+  "System/Library/CoreImage" \
+  "System/Library/Perl" \
+  "System/Library/SpeechBase" \
+  "System/Library/Photos" \
+  "System/Library/Automator" \
+  "System/Library/ScreenReader" \
+  "System/Library/OnBoardingBundles" \
+  "System/Library/ImagingNetworks" \
+  "System/Library/QuickLook" \
+  "System/Library/Tcl" \
+  "Library/Documentation" "Library/WebServer" "Library/Ruby"; do
+  [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
+done
 
 # 4 - one static abstract wallpaper for this release
 DP="$MNT/System/Library/Desktop Pictures"
@@ -102,7 +126,8 @@ echo "bless rc=$?"
 T=/System/Library/Filesystems/apfs.fs/Contents/Resources/apfs_systemsnapshot
 snap_list() {
   /usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
-    awk '/Name:/{n=$2} /XID:/{if(n!=""){print $2" "n; n=""}}' | sort -n
+    awk '/Name:/{sub(/^.*Name:[[:space:]]*/,""); n=$1}
+         /XID:/{sub(/^.*XID:[[:space:]]*/,""); x=$1; if(n!=""){print x" "n; n=""}}' | sort -n
 }
 C=$(snap_list | awk '$2 ~ /^com\.apple\.bless\./{print $2}' | tail -1)
 echo "C=$C"
