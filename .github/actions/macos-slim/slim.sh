@@ -104,6 +104,22 @@ fi
 echo "--- snapshots after ---"
 /usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
 
+# 6b - delete every other snapshot (old os.update / old bless). They still reference the pre-trim
+# system blocks, so leaving them keeps the disk bloated. The new boot snapshot is the one marked
+# "Will root to (boot from) this snapshot".
+BOOT=$(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
+  awk '/Name:/{n=$2} /Will root/{print n}' | head -1)
+echo "keep boot snapshot: $BOOT"
+for S in $(/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>/dev/null |
+  sed -nE 's/^[| ]*Name:[[:space:]]+([^[:space:]]+).*/\1/p'); do
+  [ "$S" = "$BOOT" ] && continue
+  /usr/sbin/diskutil apfs deleteSnapshot /dev/disk2s4 -name "$S" 2>&1
+  echo "deleteSnapshot $S rc=$?"
+done
+echo "--- snapshots final ---"
+/usr/sbin/diskutil apfs listsnapshots /dev/disk2s4 2>&1 | grep -E "Name:|XID:|Will root|Purgeable"
+/bin/sync; /bin/sync
+
 # 7 - cleaned Dock (Safari + System Settings + Downloads): replace admin's dock plist directly,
 # exactly as done on the pod; the next login reads it.
 if [ -f "$SD/dock.plist" ]; then

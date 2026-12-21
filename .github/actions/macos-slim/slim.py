@@ -113,8 +113,14 @@ def qemu_args(mode: str, vars_file: pathlib.Path, recovery_raw: pathlib.Path | N
     if recovery_raw is not None:
         args += ["-drive", "file=%s,media=disk,if=none,id=rec,readonly=on" % recovery_raw,
                  "-device", "usb-storage,bus=xhci.0,drive=rec"]
+    # discard=unmap (normal-system phases only): the guest's deletes and deleted-snapshot frees must
+    # reach the host file, otherwise the sparse raw keeps every block the slim removed. Recovery
+    # (Phase A) boots the same way the pod's pickR2.py did, without discard.
+    target_drive = ("file=%s,if=none,format=raw,id=target" % DISK)
+    if recovery_raw is None:
+        target_drive += ",discard=unmap"
     args += [
-        "-drive", "file=%s,if=none,format=raw,id=target" % DISK,
+        "-drive", target_drive,
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",

@@ -102,6 +102,12 @@ runs:
         sudo ip link set br-ehyp mtu "$MTU"
         sudo ip link set qemutap0 mtu "$MTU"
         sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        # GitHub runners ship docker, whose default FORWARD policy is DROP. The pod has
+        # FORWARD ACCEPT, which is why the same leg worked there; on CI the guest's SYNs to Apple's
+        # CDN were dropped before MASQUERADE ever saw the replies (measured: startosinstall exit 13
+        # after 3 x 1s SYN retransmits to 17.32.214.169:443, M2 log empty). Allow the guest subnet.
+        sudo iptables -A FORWARD -s 172.30.0.0/24 -j ACCEPT
+        sudo iptables -A FORWARD -d 172.30.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         # DNS: use the runner's resolver (resolv.conf first nameserver), not a public resolver the
         # guest may not be able to reach through the runner's network.
         DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
