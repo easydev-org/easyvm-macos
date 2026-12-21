@@ -347,12 +347,23 @@ def main() -> int:
     vm.stop()
     log("Phase B: guest powered off")
 
-    # ---------------- Phase C: boot slimmed snapshot, set wallpaper via JXA, screenshot ----------------
-    # slim.sh armed /Library/LaunchDaemons/org.easyvm.final.plist in Phase B; on this boot final.sh
-    # sets the wallpaper as user 501, removes itself and powers off.
-    log("Phase C: boot slimmed snapshot and set the wallpaper")
+    # ---------------- Phase C: boot slimmed snapshot, set wallpaper via JXA ----------------
+    # slim.sh armed /Library/LaunchDaemons/org.easyvm.final.plist in Phase B. On this boot (run 1)
+    # final.sh sets the wallpaper as user 501, reclaims Data and powers off, leaving the daemon armed.
+    log("Phase C: boot slimmed snapshot, set the wallpaper (run 1) and reclaim")
     vars_c = vars_a
     vm = VM("C", vars_c)
+    boot_until_off(vm, BOOT_TIMEOUT, press_ret=False)
+    vm.stop()
+    log("Phase C: guest powered off")
+
+    # ---------------- Phase D: second boot, final.sh sets the wallpaper again (state change) ----------------
+    # WallpaperAgent only rebuilds the wallpaper when it sees a state change; an Index.plist already
+    # in place at boot is "unchanged" and the desktop stays black on 14/26. final.sh run 2 sets it
+    # again after the session is ready, so the wallpaper paints; the host screenshots it, then sends
+    # ACPI powerdown and final.sh's run 2 cleans itself up.
+    log("Phase D: boot the slimmed disk again to paint the wallpaper")
+    vm = VM("D", vars_a)
     ref = json.loads((ASSETS / "wallpapers" / "reference_thumb.json").read_text())[VERSION]
     ok = False
     diff = 999.0
@@ -374,8 +385,10 @@ def main() -> int:
                     diff = thumb_diff(shot, ref)
                     if diff < 12.0:
                         ok = True
-                        log("wallpaper diff vs %s reference: %.1f -> verified" % (VERSION, diff))
+                        log("wallpaper diff vs %s reference: %.1f -> verified (phase D)" % (VERSION, diff))
                         break
+                    if int(el) % 30 < 10:
+                        log("phase D wallpaper diff vs %s reference: %.1f" % (VERSION, diff))
                 except Exception:
                     pass
         time.sleep(10)
@@ -383,8 +396,19 @@ def main() -> int:
         log("wallpaper diff vs %s reference: %.1f (not verified)" % (VERSION, diff))
         if shot is None:
             vm.screendump(WORK / "screenshot.png")
-    # let final.sh finish its snapshot + shutdown if it is still running
-    boot_until_off(vm, 300, press_ret=False)
+    # give final.sh run 2 time to clean itself up, then graceful ACPI powerdown
+    t1 = time.time()
+    while time.time() - t1 < 40 and vm.proc.poll() is None:
+        time.sleep(2)
+    try:
+        if vm.q is not None and vm.proc.poll() is None:
+            vm.q.sendall(b'{"execute":"system_powerdown"}\n')
+            vm.q.recv(4096)
+    except Exception:
+        pass
+    t1 = time.time()
+    while time.time() - t1 < 120 and vm.proc.poll() is None:
+        time.sleep(2)
     vm.stop()
 
     try:

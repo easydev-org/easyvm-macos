@@ -94,5 +94,6 @@ jobs:
             macos-slim/dbg-A.log
             macos-slim/dbg-B.log
             macos-slim/dbg-C.log
+            macos-slim/dbg-D.log
           if-no-files-found: warn
           retention-days: 14

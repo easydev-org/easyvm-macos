@@ -97,6 +97,10 @@ done
 # SoundAnalysis, PHASE, CreateML, handwriting/visual-intelligence). NOT touched: Vision, MediaAnalysis,
 # VisionCore, TextRecognition, CVNLP, CoreFP, TTS, CoreEmoji, CoreImage, LinguisticData - deleting
 # those broke WallpaperAgent decoding or mds_stores on the pod.
+# The framework / optional-asset deletions below are skipped on macOS 14: with them removed,
+# WallpaperAgent on 14 never paints the wallpaper (desktop stays black even though Index.plist is
+# set); measured on the pod. 15 and 26 paint fine with them removed.
+if [ "$V" != "14" ]; then
 for p in \
   "System/Library/Frameworks/Ruby.framework" \
   "System/Library/Frameworks/OpenCL.framework" \
@@ -116,6 +120,7 @@ for p in \
   "System/Library/PrivateFrameworks/ANSTKit.framework"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
+fi
 # System/Library/AssetsV2 lives on the DATA volume (firmlink), NOT in the sealed System mount, so
 # the $MNT checks below skip it. Delete the big optional mobile assets on the Data side too:
 # dictionaries (1.3 GB), language fonts (1.0 GB), TTS/Spotlight/Preinstalled assets. Keep
@@ -137,6 +142,7 @@ done
 # OnBoardingBundles, ImagingNetworks, QuickLook, Tcl. NOT touched: LinguisticData, Vision,
 # MediaAnalysis, VisionCore, TextRecognition, CVNLP, CoreFP, TTS, GPU/Metal, Ruby, CreateML, PHASE,
 # SoundAnalysis (deleting those broke mds_stores or WallpaperAgent decoding on the pod).
+if [ "$V" != "14" ]; then
 for p in \
   "System/Library/Assistant" \
   "System/Library/CoreImage" \
@@ -152,6 +158,7 @@ for p in \
   "Library/Documentation" "Library/WebServer" "Library/Ruby"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
+fi
 
 # 4 - one static abstract wallpaper for this release
 DP="$MNT/System/Library/Desktop Pictures"
@@ -231,6 +238,26 @@ if [ -f "$SD/dock.plist" ]; then
 fi
 
 /sbin/umount "$MNT" 2>&1
+
+# 7b - drop the Recovery system image (BaseSystem.dmg, 1.34 GB). OpenCore boot.img boots the normal
+# system directly; the Recovery volume stays but no longer carries the 1.34 GB image (verified on the
+# pod: normal boot still reaches the desktop). Keep the volume itself and its im4m tickets.
+/bin/mkdir -p /private/tmp/rec
+/sbin/mount_apfs -o nobrowse,rw /dev/disk2s3 /private/tmp/rec 2>&1
+echo "mount recovery rc=$?"
+if /sbin/mount | grep -q " on /private/tmp/rec "; then
+  for f in BaseSystem.dmg BaseSystem.chunklist; do
+    /usr/bin/find /private/tmp/rec -maxdepth 2 -name "$f" 2>/dev/null | while read -r f; do
+      /bin/rm -f "$f" && echo "DEL recovery $f"
+    done
+  done
+  /usr/bin/find /private/tmp/rec -maxdepth 2 -name ".diagnostics" -type d 2>/dev/null | while read -r d; do
+    /bin/rm -rf "$d" && echo "DEL recovery $d"
+  done
+  /sbin/umount /private/tmp/rec 2>&1
+else
+  echo "recovery volume not mounted; skipping"
+fi
 
 # 8 - arm the final daemon for the next boot: it sets the wallpaper via JXA as user 501 and creates
 # the last sealed boot snapshot (so the wallpaper Index.plist lives inside the boot snapshot).
