@@ -18,6 +18,10 @@
 V="$1"
 WP="$2"
 LOG=/var/log/easyvm-slim.log
+if [ -z "$V" ] || [ -z "$WP" ]; then
+  echo "usage: slim.sh <14|15|26> <wallpaper-filename> (got V='$V' WP='$WP')" >> /var/log/easyvm-slim.log
+  exit 1
+fi
 exec >>"$LOG" 2>&1
 echo "=== slim start $(date) V=$V WP=$WP ==="
 SD=/usr/local/lib/ssvtest
@@ -131,4 +135,4 @@ PLIST
 /usr/sbin/chown 0:0 /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
 /bin/sync; /bin/sync
 echo "=== slim done $(date) ==="
-( /sbin/shutdown -h now ) >/dev/null 2>&1 &
+/sbin/shutdown -h now

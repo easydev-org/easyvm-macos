@@ -27,7 +27,7 @@ GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 
 
 def main() -> int:
-    args = [a for a in sys.argv[1:] if a != "--picker"]
+    args = [a for a in sys.argv[1:] if a not in ("--picker", "--no-csr")]
     picker = "--picker" in sys.argv[1:]
     if len(args) != 1:
         print("usage: patch_boot.py [--picker] <boot.img>", file=sys.stderr)
@@ -42,8 +42,11 @@ def main() -> int:
                              capture_output=True, check=True).stdout
         doc = plistlib.loads(cfg)
         add = doc["NVRAM"]["Add"][GUID]
-        add["csr-active-config"] = b"\x7f\x08\x00\x00"
         cur = add.get("boot-args", "keepsyms=1")
+        # csr-active-config is NOT written here: the pod's working flow disables SIP and
+        # authenticated-root with `csrutil` inside Recovery (Phase A), which persists in NVRAM
+        # (the pflash vars file). Writing 0x87f into the boot.img NVRAM Add made the installed
+        # system hang at boot (measured on the pod).
         if "amfi_get_out_of_my_way=1" not in cur.split():
             cur = (cur + " amfi_get_out_of_my_way=1").strip()
         add["boot-args"] = cur
@@ -60,7 +63,7 @@ def main() -> int:
         with open(img, "r+b") as f:
             f.seek(EFI_START * 512)
             f.write(efi.read_bytes())
-    print("patched %s: csr-active-config=0x87f boot-args=%r picker=%s" % (img, cur, picker))
+    print("patched %s: boot-args=%r picker=%s" % (img, cur, picker))
     return 0
 
 

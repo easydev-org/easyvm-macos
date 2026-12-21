@@ -73,24 +73,25 @@ def write_vars(name: str, csr_ok: bool = True) -> pathlib.Path:
     return dst
 
 
-def patch_boot(src: pathlib.Path, dst: pathlib.Path, picker: bool = False) -> None:
+def patch_boot(src: pathlib.Path, dst: pathlib.Path, picker: bool = False, csr: bool = True) -> None:
     shutil.copyfile(src, dst)
     cmd = [sys.executable, str(HERE / "patch_boot.py")]
     if picker:
         cmd.append("--picker")
+    if not csr:
+        cmd.append("--no-csr")
     cmd.append(str(dst))
     subprocess.run(cmd, check=True)
 
 
 def prepare_recovery() -> pathlib.Path:
-    raw = WORK / "recovery.raw"
+    """Patch the Apple Recovery DMG in place (copy) and hand the DMG itself to QEMU as the USB
+    mass-storage medium, exactly like the pod scripts did (qemu's dmg driver reads UDIF directly)."""
     dmg = WORK / "recovery-patched.dmg"
     shutil.copyfile(RECOVERY, dmg)
     subprocess.run([sys.executable, str(ASSETS / "patch_recovery_9p.py"), str(dmg)], check=True)
-    subprocess.run(["dmg2img", str(dmg), str(raw)], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    log("patched recovery -> %s (%d bytes)" % (raw, raw.stat().st_size))
-    return raw
+    log("patched recovery -> %s (%d bytes)" % (dmg, dmg.stat().st_size))
+    return dmg
 
 
 def qemu_args(mode: str, vars_file: pathlib.Path, recovery_raw: pathlib.Path | None = None) -> list[str]:
@@ -105,8 +106,15 @@ def qemu_args(mode: str, vars_file: pathlib.Path, recovery_raw: pathlib.Path | N
         "-drive", "if=pflash,format=raw,file=%s" % vars_file,
         "-drive", "file=%s,format=raw,if=none,id=oc" % boot_img,
         "-device", "virtio-blk-pci,drive=oc,bootindex=0",
+        "-chardev", "socket,id=qga0,path=%s,server=on,wait=off" % (WORK / ("qga-%s.sock" % tag)),
+        "-device", "isa-serial,chardev=qga0",
         "-device", "qemu-xhci,id=xhci", "-device", "usb-tablet,bus=xhci.0", "-device", "usb-kbd,bus=xhci.0",
-        "-drive", "file=%s,if=none,format=raw,id=target,discard=unmap" % DISK,
+    ]
+    if recovery_raw is not None:
+        args += ["-drive", "file=%s,media=disk,if=none,id=rec,readonly=on" % recovery_raw,
+                 "-device", "usb-storage,bus=xhci.0,drive=rec"]
+    args += [
+        "-drive", "file=%s,if=none,format=raw,id=target" % DISK,
         "-device", "virtio-blk-pci,drive=target,bootindex=1",
         "-global", "ICH9-LPC.disable_s3=1", "-global", "ICH9-LPC.disable_s4=1",
         "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off",
@@ -118,9 +126,6 @@ def qemu_args(mode: str, vars_file: pathlib.Path, recovery_raw: pathlib.Path | N
         "-qmp", "unix:%s,server=on,wait=off" % qmp, "-display", "none",
         "-chardev", "file,id=dbg,path=%s" % (WORK / ("dbg-%s.log" % tag)), "-device", "isa-serial,chardev=dbg",
     ]
-    if recovery_raw is not None:
-        args += ["-drive", "file=%s,media=disk,if=none,id=rec,readonly=on" % recovery_raw,
-                 "-device", "usb-storage,bus=xhci.0,drive=rec"]
     return args
 
 
@@ -235,7 +240,7 @@ def stage_share(mode: str, wp_name: str) -> None:
     share_put("wallpaper", (ASSETS / "wallpapers" / wp_name).read_bytes())
     share_put("dock.plist", (ASSETS / "dock" / ("dock%s.plist" % VERSION)).read_bytes())
     share_put("launch.sh", (ASSETS / "recovery" / "launch.sh").read_bytes())
-    share_put("STAGE_SLIM_STAGE", b"1\n")
+    share_put("STAGE_SLIM_STAGE", ("%s|%s\n" % (VERSION, wp_name)).encode())
     share_put("m14.log", b"")
 
 
@@ -254,10 +259,21 @@ def wait_marker(marker: str, budget: int, vm: VM, press_ret: bool = False) -> st
         if marker in txt:
             return txt
         el = time.time() - t0
-        # A single QMP Return can be lost at the OpenCore text picker; keep nudging while the
-        # share log is still empty (the same loop the pod's pickR2.py used).
-        if press_ret and not txt.strip() and el - last_ret >= 10:
-            vm.key("ret")
+        # OpenCore's text picker is a dark frame with a small amount of text: mean between 0.3 and
+        # 60 (0.0 is the black screen before it appears; pressing Return there can pick the wrong
+        # item). The pod's pickR2.py sent Return only on such frames and repeated every 12 s while
+        # the share log was still empty, which is what makes a lost key harmless.
+        if press_ret and not txt.strip() and el - last_ret >= 12 and el >= 10:
+            f = WORK / "phaseA.png"
+            if vm.screendump(f):
+                try:
+                    m = frame_mean(f)
+                    log("phase A frame mean %.1f (%ds)" % (m, int(el)))
+                    if 0.3 < m < 60.0:
+                        vm.key("ret")
+                        log("phase A: Return sent at %ds (mean %.1f)" % (int(el), m))
+                except Exception:
+                    pass
             last_ret = el
         if time.time() - last > 60:
             last = time.time()
@@ -290,6 +306,9 @@ def main() -> int:
 
     # boot.img with the picker enabled for the Recovery phase, and the slim boot.img (SIP +
     # authenticated-root off, amfi_get_out_of_my_way=1) for the two normal-system phases
+    # The Recovery phase uses the stock CSR value (only the picker enabled): the Sonoma Recovery DMG
+    # booted to a prohibited sign with csr-active-config=0x87f in the picker image. The two normal
+    # system phases use the CSR-patched image.
     patch_boot(BOOT, WORK / "boot-picker.img", picker=True)
     patch_boot(BOOT, WORK / "boot-slim.img")
     recovery_raw = prepare_recovery()
@@ -299,30 +318,9 @@ def main() -> int:
     stage_share("A", wp_name)
     vars_a = write_vars("macos.vars.A")
     vm = VM("A", vars_a, recovery_raw=recovery_raw)
-    # OpenCore's built-in text picker appears first (dark frame, mean < 60); item 1 is
-    # "macOS Base System (external)" and is already highlighted, so Return boots the patched Recovery.
-    picked = False
-    t0 = time.time()
-    while time.time() - t0 < 240:
-        if vm.proc.poll() is not None:
-            break
-        f = WORK / "picker.png"
-        if vm.screendump(f):
-            try:
-                from PIL import Image
-                im = Image.open(f)
-                if im.size[0] >= 1200 and frame_mean(f) < 60.0:
-                    vm.key("ret")
-                    picked = True
-                    log("picker seen (%s), Return sent" % (im.size,))
-                    break
-            except Exception:
-                pass
-        time.sleep(3)
-    if not picked:
-        vm.screendump(WORK / "phaseA-fail.png")
-        vm.stop()
-        raise SystemExit("Phase A: OpenCore picker never appeared")
+    # OpenCore's built-in text picker is a dark frame (mean < 60) at 1920x1080; item 1
+    # "macOS Base System (external)" is highlighted by default. wait_marker keeps pressing Return
+    # while the share log is empty and the frame is dark, so no separate picker wait is needed.
     txt = wait_marker("STAGE_SLIM_STAGE-DONE", BOOT_TIMEOUT, vm, press_ret=True)
     (WORK / "phaseA.log").write_text(txt)
     if "STAGE_SLIM_STAGE-DONE" not in txt:
@@ -334,8 +332,10 @@ def main() -> int:
     vm.stop()
 
     # ---------------- Phase B: boot source disk, slim.sh runs, guest powers off ----------------
+    # Phase A's Recovery wrote csr-active-config (csrutil disable) into this vars file's NVRAM; the
+    # normal-system phases keep using the same file so SIP stays disabled and boot-args persist.
     log("Phase B: boot source disk, slim in guest")
-    vars_b = write_vars("macos.vars.B")
+    vars_b = vars_a
     vm = VM("B", vars_b)
     boot_until_off(vm, BOOT_TIMEOUT + 900)
     vm.stop()
@@ -345,7 +345,7 @@ def main() -> int:
     # slim.sh armed /Library/LaunchDaemons/org.easyvm.final.plist in Phase B; on this boot final.sh
     # sets the wallpaper as user 501, removes itself and powers off.
     log("Phase C: boot slimmed snapshot and set the wallpaper")
-    vars_c = write_vars("macos.vars.C")
+    vars_c = vars_a
     vm = VM("C", vars_c)
     ref = json.loads((ASSETS / "wallpapers" / "reference_thumb.json").read_text())[VERSION]
     ok = False

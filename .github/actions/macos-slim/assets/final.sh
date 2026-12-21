@@ -9,6 +9,10 @@
 WP="$1"
 LOG=/var/log/easyvm-slim.log
 exec >>"$LOG" 2>&1
+if [ -z "$WP" ]; then
+  echo "final.sh: empty wallpaper name; aborting" >> "$LOG"
+  exit 1
+fi
 echo "=== final start $(date) WP=$WP ==="
 SD=/usr/local/lib/ssvtest
 sleep 30
@@ -25,4 +29,4 @@ sleep 4
 /bin/rm -f /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
 /bin/sync; /bin/sync
 echo "=== final done $(date) ==="
-( /sbin/shutdown -h now ) >/dev/null 2>&1 &
+/sbin/shutdown -h now
