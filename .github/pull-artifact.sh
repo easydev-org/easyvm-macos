@@ -56,8 +56,9 @@ manifest=$(curl -fsS --retry 3 --max-time 120 \
     exit 1
 }
 
-digest=$(printf '%s' "$manifest" | sed -n 's/.*"digest":"\(sha256:[a-f0-9]*\)".*/\1/p' | head -1)
-size=$(printf '%s' "$manifest" | sed -n 's/.*"size":\([0-9]*\).*/\1/p' | head -1)
+# ghcr renders `"digest": "sha256:..."` with a space (measured 2026-12-02); accept optional whitespace.
+digest=$(printf '%s' "$manifest" | sed -n 's/.*"digest":[[:space:]]*"\(sha256:[a-f0-9]*\)".*/\1/p' | head -1)
+size=$(printf '%s' "$manifest" | sed -n 's/.*"size":[[:space:]]*\([0-9]*\).*/\1/p' | head -1)
 [ -n "$digest" ] && [ -n "$size" ] || {
     echo "::error::the manifest for $tag has no digest or size"
     exit 1
