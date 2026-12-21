@@ -48,9 +48,38 @@ console.log('setDesktopImageURL ok=' + ok);
 # On run 2 (Phase D) wait a bit longer so the desktop is fully up before setting the wallpaper;
 # a set that lands too early after login is lost (desktop stays black).
 [ "$RUNS" -ge 2 ] && /bin/sleep 30
-set_wp
+# Set it, then retry every 10s until WallpaperAgent logs a timeline rebuild (or 12 attempts). On a
+# fast runner the first set can land before the session is ready; restarting WallpaperAgent once in
+# the middle gives it a fresh state so the next set is a change.
+attempt=0
+rebuilt=0
+while [ "$attempt" -lt 12 ]; do
+  attempt=$((attempt + 1))
+  set_wp
+  /bin/sleep 8
+  if /usr/bin/log show --last 15s --style compact --predicate 'process CONTAINS "Wallpaper"' 2>/dev/null | /usr/bin/grep -q "REBUILD: Update Runtime"; then
+    rebuilt=$((rebuilt + 1))
+    echo "rebuild seen (attempt $attempt, count $rebuilt)"
+    [ "$rebuilt" -ge 1 ] && break
+  else
+    echo "no rebuild after attempt $attempt"
+  fi
+  if [ "$attempt" -eq 4 ] || [ "$attempt" -eq 8 ]; then
+    /bin/launchctl asuser 501 /usr/bin/killall WallpaperAgent 2>/dev/null || :
+    /bin/sleep 6
+  fi
+done
 sleep 6
 /usr/bin/plutil -p "/Users/admin/Library/Application Support/com.apple.wallpaper/Store/Index.plist" 2>&1 | grep -iE 'relative|Provider' | head -8
+# evidence: copy the guest logs + Index.plist into the 9p share (best effort)
+/bin/mkdir -p /tmp/slimshare 2>/dev/null
+if /sbin/mount_9p installstate >/dev/null 2>&1; then
+  /bin/cp -f "$LOG" /Volumes/installstate/guest-final.log 2>/dev/null || :
+  /bin/cp -f "/Users/admin/Library/Application Support/com.apple.wallpaper/Store/Index.plist" /Volumes/installstate/guest-Index.plist 2>/dev/null || :
+  /bin/cp -f "$SD/slim.sh" /Volumes/installstate/guest-slim.sh 2>/dev/null || :
+  /usr/bin/log show --last 5m --style compact --predicate 'process CONTAINS "Wallpaper"' 2>/dev/null > /Volumes/installstate/guest-wallpaper.log || :
+  /sbin/umount /Volumes/installstate 2>/dev/null || :
+fi
 
 if [ "$RUNS" -ge 2 ]; then
   # Phase D: the host screenshots the desktop, then powers the guest down. Clean up and exit.
