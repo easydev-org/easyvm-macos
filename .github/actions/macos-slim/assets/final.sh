@@ -36,10 +36,13 @@ done
 echo "session ready after $((n * 2))s (run $RUNS)"
 /bin/sleep 20
 
+# set_wp <path>: set the desktop image for the main screen as user 501. NSWorkspace treats setting the
+# SAME image as a no-op, so final.sh alternates between a scratch copy and the target to guarantee a
+# state change on every attempt (WallpaperAgent only rebuilds its timeline on a change).
 set_wp() {
   /bin/launchctl asuser 501 /usr/bin/osascript -l JavaScript -e "
 ObjC.import('AppKit');
-var url = \$.NSURL.fileURLWithPath('/System/Library/Desktop Pictures/$WP');
+var url = \$.NSURL.fileURLWithPath('$1');
 var ws = \$.NSWorkspace.sharedWorkspace;
 var ok = ws.setDesktopImageURLForScreenOptionsError(url, \$.NSScreen.mainScreen, \$({}), null);
 console.log('setDesktopImageURL ok=' + ok);
@@ -51,24 +54,31 @@ console.log('setDesktopImageURL ok=' + ok);
 # Set it, then retry every 10s until WallpaperAgent logs a timeline rebuild (or 12 attempts). On a
 # fast runner the first set can land before the session is ready; restarting WallpaperAgent once in
 # the middle gives it a fresh state so the next set is a change.
+/bin/cp -f "/System/Library/Desktop Pictures/$WP" /private/tmp/.easyvm-scratch.jpg 2>/dev/null
+/bin/chmod 644 /private/tmp/.easyvm-scratch.jpg 2>/dev/null
 attempt=0
-rebuilt=0
 while [ "$attempt" -lt 12 ]; do
   attempt=$((attempt + 1))
-  set_wp
-  /bin/sleep 8
-  if /usr/bin/log show --last 15s --style compact --predicate 'process CONTAINS "Wallpaper"' 2>/dev/null | /usr/bin/grep -q "REBUILD: Update Runtime"; then
-    rebuilt=$((rebuilt + 1))
-    echo "rebuild seen (attempt $attempt, count $rebuilt)"
-    [ "$rebuilt" -ge 1 ] && break
+  if [ $((attempt % 2)) -eq 1 ]; then
+    set_wp "/private/tmp/.easyvm-scratch.jpg"
   else
-    echo "no rebuild after attempt $attempt"
+    set_wp "/System/Library/Desktop Pictures/$WP"
+  fi
+  /bin/sleep 6
+  # look for a fresh "Create new wallpaper in runtime" entry for our file in the last 10s
+  if /usr/bin/log show --last 10s --style compact --predicate 'process == "WallpaperAgent"' 2>/dev/null | /usr/bin/grep -q "Create new wallpaper in runtime.*$WP"; then
+    echo "wallpaper resolved (attempt $attempt)"
+    break
   fi
   if [ "$attempt" -eq 4 ] || [ "$attempt" -eq 8 ]; then
     /bin/launchctl asuser 501 /usr/bin/killall WallpaperAgent 2>/dev/null || :
     /bin/sleep 6
   fi
 done
+# finish on the TARGET wallpaper (odd attempts set the scratch copy) and give it time to render
+set_wp "/System/Library/Desktop Pictures/$WP"
+/bin/sleep 15
+/bin/rm -f /private/tmp/.easyvm-scratch.jpg
 sleep 6
 /usr/bin/plutil -p "/Users/admin/Library/Application Support/com.apple.wallpaper/Store/Index.plist" 2>&1 | grep -iE 'relative|Provider' | head -8
 # evidence: copy the guest logs + Index.plist into the 9p share (best effort)

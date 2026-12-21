@@ -97,10 +97,6 @@ done
 # SoundAnalysis, PHASE, CreateML, handwriting/visual-intelligence). NOT touched: Vision, MediaAnalysis,
 # VisionCore, TextRecognition, CVNLP, CoreFP, TTS, CoreEmoji, CoreImage, LinguisticData - deleting
 # those broke WallpaperAgent decoding or mds_stores on the pod.
-# The framework / optional-asset deletions below are skipped on macOS 14: with them removed,
-# WallpaperAgent on 14 never paints the wallpaper (desktop stays black even though Index.plist is
-# set); measured on the pod. 15 and 26 paint fine with them removed.
-if [ "$V" != "14" ]; then
 for p in \
   "System/Library/Frameworks/Ruby.framework" \
   "System/Library/Frameworks/OpenCL.framework" \
@@ -120,7 +116,6 @@ for p in \
   "System/Library/PrivateFrameworks/ANSTKit.framework"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
-fi
 # System/Library/AssetsV2 lives on the DATA volume (firmlink), NOT in the sealed System mount, so
 # the $MNT checks below skip it. Delete the big optional mobile assets on the Data side too:
 # dictionaries (1.3 GB), language fonts (1.0 GB), TTS/Spotlight/Preinstalled assets. Keep
@@ -142,7 +137,6 @@ done
 # OnBoardingBundles, ImagingNetworks, QuickLook, Tcl. NOT touched: LinguisticData, Vision,
 # MediaAnalysis, VisionCore, TextRecognition, CVNLP, CoreFP, TTS, GPU/Metal, Ruby, CreateML, PHASE,
 # SoundAnalysis (deleting those broke mds_stores or WallpaperAgent decoding on the pod).
-if [ "$V" != "14" ]; then
 for p in \
   "System/Library/Assistant" \
   "System/Library/CoreImage" \
@@ -158,7 +152,6 @@ for p in \
   "Library/Documentation" "Library/WebServer" "Library/Ruby"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
-fi
 
 # 4 - one static abstract wallpaper for this release
 DP="$MNT/System/Library/Desktop Pictures"
