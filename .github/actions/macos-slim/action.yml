@@ -1,0 +1,121 @@
+name: 'macos-slim'
+description: >-
+  Slim a PUBLISHED macOS 14 / 15 / 26 disk into a VM-only image with QEMU/KVM: boot it with the
+  OpenCore firmware patched for csr-active-config=0x87f + amfi_get_out_of_my_way=1, stage a
+  LaunchDaemon through patched Recovery (9p share), remove the bundled bloatware apps and
+  templates, replace Desktop Pictures with that release's static abstract colour-wave wallpaper,
+  clean the Dock, create a new sealed boot snapshot, set the wallpaper via JXA, screenshot the
+  desktop as proof, and optionally publish the slimmed disk.
+author: easydev-org
+branding:
+  icon: minimize-2
+  color: blue
+
+inputs:
+  version:
+    description: 'macOS major version of the source disk: 14, 15 or 26.'
+    required: true
+  disk_repository:
+    description: 'ghcr repository that holds the source disk and receives the slimmed disk.'
+    required: true
+  from_tag:
+    description: 'The published source disk tag (macos14diag / macos15-from14 / macos26-from14).'
+    required: true
+  recovery_tag:
+    description: 'ghcr tag holding the Apple Recovery DMG used to stage the slim daemon.'
+    required: false
+    default: 'macos-recovery-sonoma'
+  boot_tag:
+    description: 'ghcr tag holding OpenCore boot.img.'
+    required: false
+    default: 'macos-firmware-15-boot'
+  rom_tag:
+    description: 'ghcr tag holding macos.rom.'
+    required: false
+    default: 'macos-firmware-15-rom'
+  vars_tag:
+    description: 'ghcr tag holding the macos.vars template.'
+    required: false
+    default: 'macos-firmware-15-vars'
+  publish_tag:
+    description: 'Tag to publish the slimmed disk under (empty = do not publish).'
+    required: false
+    default: ''
+  artifacts_dir:
+    description: 'Directory for the evidence and the slimmed disk.'
+    required: false
+    default: 'macos-slim'
+
+outputs:
+  booted:
+    description: 'true when the slimmed disk booted and the desktop wallpaper was verified.'
+    value: ${{ steps.slim.outputs.booted }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: prerequisites (KVM, QEMU, tools)
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils zstd mtools dmg2img python3-pil python3-numpy >/dev/null
+        test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+        sudo chmod 666 /dev/kvm
+
+    - name: pull the source disk, Recovery and firmware assets from ghcr
+      id: assets
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        DISK_REPO: ${{ inputs.disk_repository }}
+        FROM_TAG: ${{ inputs.from_tag }}
+        RECOVERY_TAG: ${{ inputs.recovery_tag }}
+        BOOT_TAG: ${{ inputs.boot_tag }}
+        ROM_TAG: ${{ inputs.rom_tag }}
+        VARS_TAG: ${{ inputs.vars_tag }}
+      run: |
+        set -euo pipefail
+        d="$RUNNER_TEMP/macos-assets"
+        mkdir -p "$d"
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$FROM_TAG" "$d/disk.raw.zst" 8
+        zstd -d --sparse -f -q "$d/disk.raw.zst" -o "$d/disk.raw"
+        rm -f "$d/disk.raw.zst"
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$RECOVERY_TAG" "$d/recovery.dmg" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$BOOT_TAG" "$d/boot.img" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$ROM_TAG" "$d/macos.rom" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$VARS_TAG" "$d/macos.vars" 8
+        ls -la "$d"
+        echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+    - name: slim the disk with QEMU and verify the wallpaper
+      id: slim
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        DISK: ${{ steps.assets.outputs.dir }}/disk.raw
+        RECOVERY: ${{ steps.assets.outputs.dir }}/recovery.dmg
+        BOOT: ${{ steps.assets.outputs.dir }}/boot.img
+        ROM: ${{ steps.assets.outputs.dir }}/macos.rom
+        VARS: ${{ steps.assets.outputs.dir }}/macos.vars
+        WORK: ${{ inputs.artifacts_dir }}
+        ASSETS: .github/actions/macos-slim/assets
+      run: |
+        set -euo pipefail
+        mkdir -p "$WORK"
+        python3 .github/actions/macos-slim/slim.py
+        test "$(cat "$WORK/booted")" = "true"
+        echo "booted=true" >> "$GITHUB_OUTPUT"
+        echo "allocated MiB: $(( $(du -B1 "$DISK" | cut -f1) >> 20 ))"
+
+    - name: publish the slimmed disk to ghcr
+      if: inputs.publish_tag != '' && steps.slim.outputs.booted == 'true'
+      uses: easydev-org/easyactions/oci-push@main
+      with:
+        path: ${{ steps.assets.outputs.dir }}/disk.raw
+        tag: ${{ inputs.publish_tag }}
+        repository: ${{ inputs.disk_repository }}
+        media-type: application/vnd.easydev.disk.raw
+        token: ${{ github.token }}
+        compress: zstd
+        check-name: macos-slim-${{ inputs.publish_tag }}

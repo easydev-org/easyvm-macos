@@ -100,6 +100,11 @@ irqchip = "kernel"
 timer_tick_us = 1000
 work_dir = "{WORK}"
 serial_log = "{WORK}/console.log"
+[cpu_features]
+# qemu parity: the macOS qemu recipe passes -cpu Skylake-Client-v4,vendor=GenuineIntel.
+# XNU keys early CPU setup off the CPUID.0 vendor string, so on an AMD CI host
+# (AuthenticAMD) it dies right after the boot handoff unless the vendor is pinned.
+cpu_vendor = "GenuineIntel"
 [display]
 device = "stdvga"
 vnc = "127.0.0.1:6199"

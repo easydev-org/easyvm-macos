@@ -111,6 +111,24 @@ if [ -f "$SD/dock.plist" ]; then
 fi
 
 /sbin/umount "$MNT" 2>&1
-/bin/rm -rf "$SD" 2>/dev/null
+
+# 8 - arm the final daemon for the next boot: it sets the wallpaper via JXA as user 501 and creates
+# the last sealed boot snapshot (so the wallpaper Index.plist lives inside the boot snapshot).
+/bin/rm -f /Library/LaunchDaemons/org.easyvm.slim.plist 2>&1
+cat > /Library/LaunchDaemons/org.easyvm.final.plist <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>org.easyvm.final</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/sh</string><string>$SD/final.sh</string><string>$WP</string></array>
+    <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+/bin/chmod 644 /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
+/usr/sbin/chown 0:0 /Library/LaunchDaemons/org.easyvm.final.plist 2>&1
 /bin/sync; /bin/sync
 echo "=== slim done $(date) ==="
+( /sbin/shutdown -h now ) >/dev/null 2>&1 &

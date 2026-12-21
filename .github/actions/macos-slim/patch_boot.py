@@ -27,10 +27,12 @@ GUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: patch_boot.py <boot.img>", file=sys.stderr)
+    args = [a for a in sys.argv[1:] if a != "--picker"]
+    picker = "--picker" in sys.argv[1:]
+    if len(args) != 1:
+        print("usage: patch_boot.py [--picker] <boot.img>", file=sys.stderr)
         return 2
-    img = pathlib.Path(sys.argv[1])
+    img = pathlib.Path(args[0])
     with tempfile.TemporaryDirectory() as td:
         efi = pathlib.Path(td) / "efi.bin"
         with open(img, "rb") as f:
@@ -45,6 +47,12 @@ def main() -> int:
         if "amfi_get_out_of_my_way=1" not in cur.split():
             cur = (cur + " amfi_get_out_of_my_way=1").strip()
         add["boot-args"] = cur
+        if picker:
+            b = doc["Misc"]["Boot"]
+            b["PickerMode"] = "Builtin"
+            b["ShowPicker"] = True
+            b["HideAuxiliary"] = False
+            b["Timeout"] = 120
         out = pathlib.Path(td) / "config.plist"
         out.write_bytes(plistlib.dumps(doc))
         subprocess.run(["mcopy", "-o", "-i", str(efi), str(out), "::/EFI/OC/config.plist"],
@@ -52,7 +60,7 @@ def main() -> int:
         with open(img, "r+b") as f:
             f.seek(EFI_START * 512)
             f.write(efi.read_bytes())
-    print("patched %s: csr-active-config=0x87f boot-args=%r" % (img, cur))
+    print("patched %s: csr-active-config=0x87f boot-args=%r picker=%s" % (img, cur, picker))
     return 0
 
 
