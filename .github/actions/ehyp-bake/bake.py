@@ -51,6 +51,10 @@ SHARE_PORT = int(os.environ.get("SHARE_PORT", "8080"))
 LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
 AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
 DISK_GB = int(os.environ.get("DISK_GB", "128"))
+# Diagnostic resume: "A" (default) runs all phases; "C" / "D" resume an existing prepared/finalized
+# disk without redoing the earlier phases (used to verify a later phase on the pod without waiting
+# for the 25-minute Recovery copy again).
+START_PHASE = os.environ.get("START_PHASE", "A")
 BOOT_BUDGET = int(os.environ.get("BOOT_BUDGET", "1500"))
 INSTALL_BUDGET = int(os.environ.get("INSTALL_BUDGET", str(int(os.environ.get("INSTALL_TIMEOUT", "14400")))))
 APPLY_BUDGET = int(os.environ.get("APPLY_BUDGET", "3600"))
@@ -166,6 +170,13 @@ def screenshot():
             return r.read()
     except Exception:
         return None
+
+
+def frame_px(png: bytes) -> int:
+    from PIL import Image
+    import numpy as np
+    a = np.asarray(Image.open(io.BytesIO(png)).convert("RGB"))
+    return int((a.sum(2) > 30).sum())
 
 
 def frame_mean(png: bytes) -> tuple[float, tuple[int, int]]:
@@ -316,100 +327,128 @@ def main() -> int:
     prepare_recovery()
 
     # ---------------- PHASE A: Recovery, patch -> STAGED ----------------
-    log("PHASE A: boot patched Recovery")
-    start(recovery=True)
-    for _ in range(8):
-        time.sleep(5)
-        key("ret")
-    try:
-        wait_log("STAGED", INSTALL_BUDGET, "STAGED")
-    except SystemExit as e:
-        shot = screenshot()
-        if shot:
-            (WORK / "phaseA-fail.png").write_bytes(shot)
+    if START_PHASE in ("A", "B"):
+        log("PHASE A: boot patched Recovery")
+        start(recovery=True)
+        for _ in range(8):
+            time.sleep(5)
+            key("ret")
+        try:
+            wait_log("STAGED", INSTALL_BUDGET, "STAGED")
+        except SystemExit as e:
+            shot = screenshot()
+            if shot:
+                (WORK / "phaseA-fail.png").write_bytes(shot)
+            stop()
+            raise
+        log("STAGED; disk allocates %d MiB; settling 45s" % alloc_mib())
+        time.sleep(45)
         stop()
-        raise
-    log("STAGED; disk allocates %d MiB; settling 45s" % alloc_mib())
-    time.sleep(45)
-    stop()
 
     # ---------------- PHASE B: apply ----------------
-    log("PHASE B: boot the prepared disk so Apple's installer applies the OS")
-    applied = 0
-    for attempt in range(4):
-        start(recovery=False)
-        for _ in range(6):
-            time.sleep(5)
-            key("ret")
-        t0 = time.time()
-        stable = 0
-        last = -1
-        grew = False
-        while time.time() - t0 < APPLY_BUDGET:
-            time.sleep(30)
-            mib = alloc_mib()
-            if int(time.time() - t0) % 300 < 30:
-                log("PHASE B: disk allocates %d MiB (%ds)" % (mib, int(time.time() - t0)))
-            if mib >= 29500:
-                grew = True
-            if grew and mib == last:
-                stable += 1
-                if stable >= 8:
+    #
+    # The prepared disk boots Apple's installer, which APPLIES the OS and reboots into the installed
+    # system's Setup Assistant. The qemu leg detected the commit by the disk allocation growing past
+    # 29.5 GiB (it booted Phase B with discard=unmap OFF so TRIM could not shrink the file). On ehyp
+    # virtio-blk always advertises DISCARD, so the guest TRIMs during the apply and the allocation
+    # DROPS (measured: 27802 MiB -> 14692 MiB) even though the apply committed. The unambiguous
+    # signal on ehyp is the screen: the Setup Assistant is a bright full-screen page (mean ~230,
+    # > 1.5M non-black pixels), while the installer's progress page is dark (~1..5). Accept either
+    # that or the allocation passing 29.5 GiB.
+    if START_PHASE in ("A", "B"):
+        log("PHASE B: boot the prepared disk so Apple's installer applies the OS")
+        applied = 0
+        committed = False
+        for attempt in range(4):
+            start(recovery=False)
+            for _ in range(6):
+                time.sleep(5)
+                key("ret")
+            t0 = time.time()
+            stable = 0
+            last = -1
+            grew = False
+            while time.time() - t0 < APPLY_BUDGET:
+                time.sleep(30)
+                mib = alloc_mib()
+                if int(time.time() - t0) % 300 < 30:
+                    log("PHASE B: disk allocates %d MiB (%ds)" % (mib, int(time.time() - t0)))
+                if mib >= 29500:
+                    grew = True
+                if grew and mib == last:
+                    stable += 1
+                    if stable >= 8:
+                        break
+                else:
+                    stable = 0
+                last = mib
+                png = screenshot()
+                if png:
+                    try:
+                        mean, (w, h) = frame_mean(png)
+                        px = int((frame_px(png)))
+                        if w >= 1200 and mean > 150.0 and px > 1_500_000:
+                            (WORK / "phaseB-setup-assistant.png").write_bytes(png)
+                            log("PHASE B: Setup Assistant on screen (mean %.1f, %d px) - apply committed"
+                                % (mean, px))
+                            committed = True
+                            break
+                    except Exception:
+                        pass
+                if not grew and time.time() - t0 > 12 * 60:
                     break
-            else:
-                stable = 0
-            last = mib
-            if not grew and time.time() - t0 > 12 * 60:
+            applied = alloc_mib()
+            log("PHASE B attempt %d: disk %d MiB committed=%s" % (attempt + 1, applied, committed))
+            stop()
+            if committed or applied >= 29500:
+                committed = True
                 break
-        applied = alloc_mib()
-        log("PHASE B attempt %d: disk %d MiB" % (attempt + 1, applied))
-        stop()
-        if applied >= 29500:
-            break
-    if applied < 29500:
-        raise SystemExit("PHASE B apply did not commit (disk %d MiB)" % applied)
+        if not committed:
+            raise SystemExit("PHASE B apply did not commit (disk %d MiB)" % applied)
 
     # ---------------- PHASE C: finalize ----------------
-    log("PHASE C: boot Recovery (picker) to finalize the live Data volume")
-    make_picker_boot(BOOT, WORK / "boot-finalize.img")
-    share_put("FINALIZE", b"1\n")
-    start(recovery=True, picker_boot=True)
-    picked = False
-    t0 = time.time()
-    while time.time() - t0 < 420:
-        png = screenshot()
-        if not png:
+    if START_PHASE in ("A", "B", "C"):
+        log("PHASE C: boot Recovery (picker) to finalize the live Data volume")
+        make_picker_boot(BOOT, WORK / "boot-finalize.img")
+        share_put("FINALIZE", b"1\n")
+        start(recovery=True, picker_boot=True)
+        picked = False
+        t0 = time.time()
+        while time.time() - t0 < 420:
+            png = screenshot()
+            if not png:
+                time.sleep(3)
+                continue
+            try:
+                mean, (w, h) = frame_mean(png)
+            except Exception:
+                time.sleep(3)
+                continue
+            if w >= 1200 and 1.0 < mean < 60.0:
+                (WORK / "picker-finalize.png").write_bytes(png)
+                click(int(885 * w / 1920.0), int(543 * h / 1080.0))
+                time.sleep(2)
+                key("ret")
+                picked = True
+                log("selected macOS Base System in the boot picker (mean %.1f)" % mean)
+                break
             time.sleep(3)
-            continue
+        if not picked:
+            log("picker not detected; falling back to Return")
+            for _ in range(6):
+                time.sleep(5)
+                key("ret")
         try:
-            mean, (w, h) = frame_mean(png)
-        except Exception:
-            time.sleep(3)
-            continue
-        if w >= 1200 and 1.0 < mean < 60.0:
-            (WORK / "picker-finalize.png").write_bytes(png)
-            click(int(885 * w / 1920.0), int(543 * h / 1080.0))
-            time.sleep(2)
-            key("ret")
-            picked = True
-            log("selected macOS Base System in the boot picker (mean %.1f)" % mean)
-            break
-        time.sleep(3)
-    if not picked:
-        log("picker not detected; falling back to Return")
-        for _ in range(6):
-            time.sleep(5)
-            key("ret")
-    try:
-        wait_log("FINALIZED", FINALIZE_BUDGET, "FINALIZED")
-    except SystemExit:
-        shot = screenshot()
-        if shot:
-            (WORK / "phaseC-fail.png").write_bytes(shot)
+            wait_log("FINALIZED", FINALIZE_BUDGET, "FINALIZED")
+        except SystemExit:
+            shot = screenshot()
+            if shot:
+                (WORK / "phaseC-fail.png").write_bytes(shot)
+            stop()
+            raise
+        log("FINALIZED")
         stop()
-        raise
-    log("FINALIZED")
-    stop()
+
 
     # ---------------- PHASE D: boot installed disk, wait for agent ----------------
     log("PHASE D: boot the installed disk and wait for easyvm-agent")
