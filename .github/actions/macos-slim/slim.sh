@@ -43,11 +43,27 @@ done
   done ) >/dev/null 2>&1 &
 KILLER=$!
 
-# 2 - writable mount of the system volume
-/sbin/umount "/Volumes/Macintosh HD" 2>/dev/null
+# 2 - writable mount of the system volume. `umount /Volumes/Macintosh HD` can fail with Resource
+# busy right after boot, which makes mount_apfs return 75; retry until the mount table shows the
+# system volume at $MNT, and abort if it never does (a plain directory at $MNT would pass a touch
+# test while being the Data volume, and the script would delete the wrong files).
 /bin/mkdir -p "$MNT"
-/sbin/mount_apfs -o nobrowse,rw /dev/disk2s4 "$MNT" 2>&1
-echo "mount rc=$?"
+MOUNTED=0
+for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  /sbin/umount "/Volumes/Macintosh HD" 2>/dev/null
+  /sbin/mount_apfs -o nobrowse,rw /dev/disk2s4 "$MNT" 2>&1
+  rc=$?
+  echo "mount attempt $try rc=$rc"
+  if /sbin/mount | grep -q " on $MNT "; then
+    MOUNTED=1
+    break
+  fi
+  /bin/sleep 2
+done
+if [ "$MOUNTED" != "1" ]; then
+  echo "SYSTEM VOLUME NOT MOUNTED - aborting"
+  exit 1
+fi
 if ! /usr/bin/touch "$MNT/.wtest" 2>/dev/null; then
   echo "NOT WRITABLE - aborting"
   exit 1
@@ -100,30 +116,8 @@ for p in \
   "System/Library/PrivateFrameworks/ANSTKit.framework"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
-# Non-virtio GPU drivers / Afterburner (the VM only uses virtio-vga; the prelinked kernel collection
-# stays as shipped, so removing the standalone bundles only frees the files).
-for p in \
-  "System/Library/Extensions/AppleAfterburner.kext" \
-  "System/Library/Extensions/AMDRadeonX5000MTLDriver.bundle" \
-  "System/Library/Extensions/AMDRadeonX6000MTLDriver.bundle" \
-  "System/Library/Extensions/AMDRadeonX5000Shared.bundle" \
-  "System/Library/Extensions/AGXMetalG15X_M1.bundle" \
-  "System/Library/Extensions/AGXMetalG16G_A0.bundle" \
-  "System/Library/Extensions/AGXMetalG15G_B0.bundle" \
-  "System/Library/Extensions/AGXMetalG16X.bundle" \
-  "System/Library/Extensions/AGXMetalG16G_B0.bundle" \
-  "System/Library/Extensions/AGXMetalG15X_M2.bundle" \
-  "System/Library/Extensions/AGXMetalG15X_M0.bundle" \
-  "System/Library/Extensions/AGXMetalG15G_C0.bundle" \
-  "System/Library/Extensions/AGXMetalG14X.bundle" \
-  "System/Library/Extensions/AGXMetalG14G.bundle" \
-  "System/Library/Extensions/AGXMetalG13X.bundle" \
-  "System/Library/Extensions/AGXMetal13_3.bundle" \
-  "System/Library/Extensions/AppleIntelGraphicsShared.bundle"; do
-  [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
-done
 # System/Library/AssetsV2 lives on the DATA volume (firmlink), NOT in the sealed System mount, so
-# the $MNT checks above skip it. Delete the big optional mobile assets on the Data side too:
+# the $MNT checks below skip it. Delete the big optional mobile assets on the Data side too:
 # dictionaries (1.3 GB), language fonts (1.0 GB), TTS/Spotlight/Preinstalled assets. Keep
 # com_apple_MobileAsset_LinguisticData (deleting it crashed mds_stores on the pod).
 for p in \
@@ -144,10 +138,6 @@ done
 # MediaAnalysis, VisionCore, TextRecognition, CVNLP, CoreFP, TTS, GPU/Metal, Ruby, CreateML, PHASE,
 # SoundAnalysis (deleting those broke mds_stores or WallpaperAgent decoding on the pod).
 for p in \
-  "System/Library/AssetsV2/com_apple_MobileAsset_Font7" \
-  "System/Library/AssetsV2/com_apple_MobileAsset_TTSAXResourceModelAssets" \
-  "System/Library/AssetsV2/PreinstalledAssetsV2" \
-  "System/Library/AssetsV2/com_apple_MobileAsset_SpotlightResources" \
   "System/Library/Assistant" \
   "System/Library/CoreImage" \
   "System/Library/Perl" \
