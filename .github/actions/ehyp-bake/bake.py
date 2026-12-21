@@ -368,6 +368,7 @@ def main() -> int:
             stable = 0
             last = -1
             grew = False
+            bright = 0
             while time.time() - t0 < APPLY_BUDGET:
                 time.sleep(30)
                 mib = alloc_mib()
@@ -387,12 +388,21 @@ def main() -> int:
                     try:
                         mean, (w, h) = frame_mean(png)
                         px = int((frame_px(png)))
-                        if w >= 1200 and mean > 150.0 and px > 1_500_000:
-                            (WORK / "phaseB-setup-assistant.png").write_bytes(png)
-                            log("PHASE B: Setup Assistant on screen (mean %.1f, %d px) - apply committed"
-                                % (mean, px))
-                            committed = True
-                            break
+                        # The installed system's first screen is the Setup Assistant: a full-screen
+                        # light page (measured 76.7 gray during the transition, 229.7 on the country
+                        # page), vs the installer's dark progress screen (mean ~1..5). Require two
+                        # consecutive bright full-screen frames so a transient frame cannot end the
+                        # wait.
+                        if w >= 1200 and mean > 40.0 and px > 1_500_000:
+                            bright += 1
+                            if bright >= 2:
+                                (WORK / "phaseB-setup-assistant.png").write_bytes(png)
+                                log("PHASE B: Setup Assistant on screen (mean %.1f, %d px) - apply committed"
+                                    % (mean, px))
+                                committed = True
+                                break
+                        else:
+                            bright = 0
                     except Exception:
                         pass
                 if not grew and time.time() - t0 > 12 * 60:
