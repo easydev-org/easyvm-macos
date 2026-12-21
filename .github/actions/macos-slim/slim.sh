@@ -75,6 +75,24 @@ echo "CHECK apps: $(/bin/ls "$MNT/System/Applications" 2>&1 | tr '\n' ' ')"
 for p in "System/Library/Templates" "usr/share/man" "usr/share/vim"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
+# iOSSupport (iOS app compatibility layer) is not needed in a VM.
+[ -e "$MNT/System/iOSSupport" ] && /bin/rm -rf "$MNT/System/iOSSupport" && echo "DEL iOSSupport"
+# System/Library/AssetsV2 lives on the DATA volume (firmlink), NOT in the sealed System mount, so
+# the $MNT checks above skip it. Delete the big optional mobile assets on the Data side too:
+# dictionaries (1.3 GB), language fonts (1.0 GB), TTS/Spotlight/Preinstalled assets. Keep
+# com_apple_MobileAsset_LinguisticData (deleting it crashed mds_stores on the pod).
+for p in \
+  "System/Library/AssetsV2/com_apple_MobileAsset_DictionaryServices_dictionaryOSX" \
+  "System/Library/AssetsV2/com_apple_MobileAsset_Font7" \
+  "System/Library/AssetsV2/com_apple_MobileAsset_TTSAXResourceModelAssets" \
+  "System/Library/AssetsV2/PreinstalledAssetsV2" \
+  "System/Library/AssetsV2/com_apple_MobileAsset_SpotlightResources"; do
+  for base in "/System/Volumes/Data" "$MNT"; do
+    if [ -e "$base/$p" ]; then
+      /bin/rm -rf "$base/$p" && echo "DEL $base/$p"
+    fi
+  done
+done
 # Optional system assets that are safe to drop (measured on the pod): language font assets,
 # Assistant, CoreImage filters, Perl, SpeechBase, Photos, Automator, ScreenReader,
 # OnBoardingBundles, ImagingNetworks, QuickLook, Tcl. NOT touched: LinguisticData, Vision,
