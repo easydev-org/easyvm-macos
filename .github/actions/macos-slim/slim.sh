@@ -79,7 +79,11 @@ fi
 
 # 5 - Data cleanup (live Data volume is mounted at /System/Volumes/Data)
 /bin/rm -f /private/var/vm/sleepimage 2>&1 && echo "DEL sleepimage"
+/usr/bin/pmset -a hibernatemode 0 2>&1
 /usr/bin/plutil -replace 'Hibernate Mode' -integer 0 /Library/Preferences/com.apple.PowerManagement.plist 2>&1
+/bin/rm -rf /private/var/db/uuidtext/dsc/* 2>/dev/null
+/bin/rm -f /System/Library/Caches/com.apple.coresymbolicationd/data 2>/dev/null
+/bin/rm -rf "$MNT/System/Library/Caches/com.apple.coresymbolicationd/data" 2>/dev/null
 /usr/bin/plutil -replace autoLoginUserScreenLocked -bool NO /Library/Preferences/com.apple.loginwindow.plist 2>&1
 /bin/rm -rf /Library/Caches/* /Users/admin/Library/Caches/* 2>&1
 /bin/rm -rf /private/var/folders/*/*/C 2>/dev/null
