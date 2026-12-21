@@ -380,17 +380,22 @@ def main() -> int:
         if el > 40:
             f = WORK / "screenshot.png"
             if vm.screendump(f):
-                try:
-                    shot = f.read_bytes()
-                    diff = thumb_diff(shot, ref)
-                    if diff < 12.0:
-                        ok = True
-                        log("wallpaper diff vs %s reference: %.1f -> verified (phase D)" % (VERSION, diff))
+                for attempt in range(4):
+                    try:
+                        shot = f.read_bytes()
+                        diff = thumb_diff(shot, ref)
                         break
-                    if int(el) % 30 < 10:
-                        log("phase D wallpaper diff vs %s reference: %.1f" % (VERSION, diff))
-                except Exception:
-                    pass
+                    except Exception as e:  # noqa: BLE001
+                        log("phase D screenshot read retry %d: %s" % (attempt + 1, str(e)[:60]))
+                        time.sleep(1)
+                else:
+                    continue
+                if diff < 12.0:
+                    ok = True
+                    log("wallpaper diff vs %s reference: %.1f -> verified (phase D)" % (VERSION, diff))
+                    break
+                if int(el) % 30 < 10:
+                    log("phase D wallpaper diff vs %s reference: %.1f" % (VERSION, diff))
         time.sleep(10)
     if not ok:
         log("wallpaper diff vs %s reference: %.1f (not verified)" % (VERSION, diff))
