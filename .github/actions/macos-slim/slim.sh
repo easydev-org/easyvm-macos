@@ -67,7 +67,7 @@ for p in "System/Library/Templates" "usr/share/man" "usr/share/vim"; do
   [ -e "$MNT/$p" ] && /bin/rm -rf "$MNT/$p" && echo "DEL $p"
 done
 # Optional system assets that are safe to drop (measured on the pod): language font assets,
-# Assistant, CoreImage filters, Components, Perl, SpeechBase, Photos, Automator, ScreenReader,
+# Assistant, CoreImage filters, Perl, SpeechBase, Photos, Automator, ScreenReader,
 # OnBoardingBundles, ImagingNetworks, QuickLook, Tcl. NOT touched: LinguisticData, Vision,
 # MediaAnalysis, VisionCore, TextRecognition, CVNLP, CoreFP, TTS, GPU/Metal, Ruby, CreateML, PHASE,
 # SoundAnalysis (deleting those broke mds_stores or WallpaperAgent decoding on the pod).
