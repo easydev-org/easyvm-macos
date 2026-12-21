@@ -239,10 +239,11 @@ def stage_share(mode: str, wp_name: str) -> None:
     share_put("m14.log", b"")
 
 
-def wait_marker(marker: str, budget: int, vm: VM) -> str:
+def wait_marker(marker: str, budget: int, vm: VM, press_ret: bool = False) -> str:
     logf = SHARE / "m14.log"
     t0 = time.time()
     last = 0.0
+    last_ret = -999.0
     while time.time() - t0 < budget:
         if vm.proc.poll() is not None:
             break
@@ -252,9 +253,15 @@ def wait_marker(marker: str, budget: int, vm: VM) -> str:
             txt = ""
         if marker in txt:
             return txt
+        el = time.time() - t0
+        # A single QMP Return can be lost at the OpenCore text picker; keep nudging while the
+        # share log is still empty (the same loop the pod's pickR2.py used).
+        if press_ret and not txt.strip() and el - last_ret >= 10:
+            vm.key("ret")
+            last_ret = el
         if time.time() - last > 60:
             last = time.time()
-            log("waiting for %s (%ds): %s" % (marker, int(time.time() - t0),
+            log("waiting for %s (%ds): %s" % (marker, int(el),
                                                " | ".join(txt.strip().splitlines()[-2:])[-200:]))
         time.sleep(3)
     return logf.read_text(errors="replace") if logf.exists() else ""
@@ -316,7 +323,7 @@ def main() -> int:
         vm.screendump(WORK / "phaseA-fail.png")
         vm.stop()
         raise SystemExit("Phase A: OpenCore picker never appeared")
-    txt = wait_marker("STAGE_SLIM_STAGE-DONE", BOOT_TIMEOUT, vm)
+    txt = wait_marker("STAGE_SLIM_STAGE-DONE", BOOT_TIMEOUT, vm, press_ret=True)
     (WORK / "phaseA.log").write_text(txt)
     if "STAGE_SLIM_STAGE-DONE" not in txt:
         vm.screendump(WORK / "phaseA-fail.png")
