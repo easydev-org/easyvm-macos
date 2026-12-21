@@ -1,0 +1,84 @@
+name: ehyp-upgrade-macos15
+
+# UPGRADE THE ehyp-BAKED macOS-14 DISK TO macOS 15 (sequoia) WITH easy-hypervisor (ehyp) INSTEAD OF qemu.
+#
+# The ehyp twin of `macos-15-from-14`: boots the published macOS-14 disk with ehyp, waits for its
+# reverse easyvm-agent, drives Apple's `softwareupdate --fetch-full-installer` + `startosinstall`
+# through the agent, waits for the upgraded system's agent, confirms `sw_vers` shows 15, and
+# publishes the upgraded disk under `macos15-from14-ehyp` by default.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "the macOS major version to upgrade to"
+        default: "15"
+      from_tag:
+        description: "the published macOS-14 disk to upgrade"
+        default: "macos-14-ehyp"
+      boot_tag:
+        description: "the ghcr tag holding OpenCore boot.img"
+        default: "macos-firmware-15-boot"
+      rom_tag:
+        description: "the ghcr tag holding macos.rom"
+        default: "macos-firmware-15-rom"
+      vars_tag:
+        description: "the ghcr tag holding the macos.vars template"
+        default: "macos-firmware-15-vars"
+      disks_repository:
+        description: "the ghcr repository that holds the disk and receives the upgraded one"
+        default: "easydev-org/easyvm-macos"
+      publish_tag:
+        description: "tag to publish the upgraded disk under (empty = do not publish)"
+        default: "macos15-from14-ehyp"
+      ehyp_release:
+        description: "the easy-hypervisor release tag to install (empty = build from source at ehyp_ref)"
+        default: ""
+      ehyp_ref:
+        description: "the easy-hypervisor git ref to build when ehyp_release is empty"
+        default: "feat/win-mac-on-main"
+
+concurrency:
+  group: ehyp-upgrade-macos15
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+  checks: write
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: upgrade the disk with ehyp
+        id: upgrade
+        uses: ./.github/actions/ehyp-upgrade
+        with:
+          target: ${{ inputs.target }}
+          disk_repository: ${{ inputs.disks_repository }}
+          from_tag: ${{ inputs.from_tag }}
+          boot_tag: ${{ inputs.boot_tag }}
+          rom_tag: ${{ inputs.rom_tag }}
+          vars_tag: ${{ inputs.vars_tag }}
+          publish_tag: ${{ inputs.publish_tag }}
+          ehyp_release: ${{ inputs.ehyp_release }}
+          ehyp_ref: ${{ inputs.ehyp_ref }}
+          artifacts_dir: ehyp-upgrade
+
+      - name: upload the evidence (screenshot, console, ehyp log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ehyp-upgrade-macos15
+          path: |
+            ehyp-upgrade/screenshot.png
+            ehyp-upgrade/console.log
+            ehyp-upgrade/ehyp.log
+            ehyp-upgrade/state.json
+            ehyp-upgrade/upg-before-fail.png
+          if-no-files-found: warn
+          retention-days: 14

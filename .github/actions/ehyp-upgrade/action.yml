@@ -1,0 +1,191 @@
+name: 'ehyp-upgrade'
+description: >-
+  Upgrade a baked macOS 14 disk to macOS 15 (Sequoia) or 26 (Tahoe) using easy-hypervisor (ehyp)
+  instead of qemu: boot the disk, drive Apple's softwareupdate + startosinstall through the disk's
+  reverse easyvm-agent, wait for the upgraded system's agent, verify sw_vers, and publish.
+author: easydev-org
+branding:
+  icon: arrow-up-circle
+  color: blue
+
+inputs:
+  target:
+    description: 'Upgrade target major version: 15 or 26.'
+    required: true
+  disk_repository:
+    description: 'ghcr repository that holds the source disk and receives the upgraded disk.'
+    required: true
+  from_tag:
+    description: 'The published macOS-14 disk tag to upgrade.'
+    required: true
+  boot_tag:
+    description: 'ghcr tag holding OpenCore boot.img.'
+    required: true
+  rom_tag:
+    description: 'ghcr tag holding macos.rom.'
+    required: true
+  vars_tag:
+    description: 'ghcr tag holding the macos.vars template.'
+    required: true
+  agent_tag:
+    description: 'ghcr tag holding the Darwin easyvm-agent.'
+    required: false
+    default: 'macos-asset-easyvm-agent'
+  publish_tag:
+    description: 'Tag to publish the upgraded disk under (empty = do not publish).'
+    required: false
+    default: ''
+  ehyp_release:
+    description: 'easy-hypervisor release tag to install (empty = build from source at ehyp_ref).'
+    required: false
+    default: ''
+  ehyp_ref:
+    description: 'easy-hypervisor git ref to build when ehyp_release is empty.'
+    required: false
+    default: 'feat/win-mac-on-main'
+  artifacts_dir:
+    description: 'Directory for the evidence and the disk.'
+    required: false
+    default: 'ehyp-upgrade'
+
+outputs:
+  booted:
+    description: 'true when the upgraded system reported the target version.'
+    value: ${{ steps.upgrade.outputs.booted }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: prerequisites (KVM, tools)
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends zstd iproute2 qemu-utils p7zip-full mtools dnsmasq iptables python3-pil python3-numpy >/dev/null
+        test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+        sudo chmod 666 /dev/kvm
+
+    - name: host bridge + TAP + DHCP for the guest (real network for Apple's CDN)
+      id: net
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo ip link add br-ehyp type bridge 2>/dev/null || true
+        sudo ip addr add 172.30.0.1/24 dev br-ehyp 2>/dev/null || true
+        sudo ip link set br-ehyp up
+        sudo ip tuntap add dev qemutap0 mode tap user "$(id -un)" 2>/dev/null || true
+        sudo ip link set qemutap0 master br-ehyp
+        sudo ip link set qemutap0 up
+        DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
+        cat | sudo tee /tmp/dnsmasq-ehyp.conf >/dev/null <<EOF
+        interface=br-ehyp
+        bind-interfaces
+        dhcp-range=172.30.0.2,172.30.0.99,255.255.255.0,12h
+        dhcp-option=option:router,172.30.0.1
+        dhcp-option=option:dns-server,${DNS}
+        dhcp-option=option:mtu,1450
+        port=0
+        dhcp-leasefile=/tmp/dnsmasq-ehyp.leases
+        EOF
+        sudo dnsmasq --conf-file=/tmp/dnsmasq-ehyp.conf --pid-file=/tmp/dnsmasq-ehyp.pid
+        sudo iptables -t nat -A POSTROUTING -s 172.30.0.0/24 ! -d 172.30.0.0/24 -j MASQUERADE
+        sudo sysctl -w net.ipv4.ip_forward=1 >/dev/null
+        echo "tap=qemutap0" >> "$GITHUB_OUTPUT"
+
+    - name: resolve the ehyp binary
+      id: ehyp
+      shell: bash
+      env:
+        EHYP_RELEASE: ${{ inputs.ehyp_release }}
+        EHYP_REF: ${{ inputs.ehyp_ref }}
+      run: |
+        set -euo pipefail
+        if [ -x /usr/local/bin/ehyp ] && [ -z "$EHYP_RELEASE" ]; then
+          echo "bin=/usr/local/bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        mkdir -p "$RUNNER_TEMP/ehyp-bin"
+        if [ -n "$EHYP_RELEASE" ]; then
+          gh release download "$EHYP_RELEASE" -R easydev-org/easy-hypervisor -p 'ehyp' \
+            -O "$RUNNER_TEMP/ehyp-bin/ehyp" --clobber
+          chmod +x "$RUNNER_TEMP/ehyp-bin/ehyp"
+          echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        git clone --depth 1 --branch "${EHYP_REF:-feat/win-mac-on-main}" \
+          https://github.com/easydev-org/easy-hypervisor "$RUNNER_TEMP/easy-hypervisor"
+        sudo apt-get install -y --no-install-recommends protobuf-compiler build-essential pkg-config >/dev/null
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+        export PATH="$HOME/.cargo/bin:$PATH"
+        ( cd "$RUNNER_TEMP/easy-hypervisor" && sh scripts/build-static.sh )
+        cp "$RUNNER_TEMP/easy-hypervisor/dist/ehyp" "$RUNNER_TEMP/ehyp-bin/ehyp"
+        echo "bin=$RUNNER_TEMP/ehyp-bin/ehyp" >> "$GITHUB_OUTPUT"
+
+    - name: pull the source disk and assets from ghcr
+      id: assets
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        DISK_REPO: ${{ inputs.disk_repository }}
+        FROM_TAG: ${{ inputs.from_tag }}
+        BOOT_TAG: ${{ inputs.boot_tag }}
+        ROM_TAG: ${{ inputs.rom_tag }}
+        VARS_TAG: ${{ inputs.vars_tag }}
+        AGENT_TAG: ${{ inputs.agent_tag }}
+      run: |
+        set -euo pipefail
+        d="$RUNNER_TEMP/ehyp-assets"
+        mkdir -p "$d"
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$FROM_TAG" "$d/disk.raw.zst" 8
+        zstd -d --sparse -f -q "$d/disk.raw.zst" -o "$d/disk.raw"
+        rm -f "$d/disk.raw.zst"
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$BOOT_TAG" "$d/boot.img" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$ROM_TAG" "$d/macos.rom" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$VARS_TAG" "$d/macos.vars" 8
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$AGENT_TAG" "$d/easyvm-agent-macos-amd64" 8
+        ls -la "$d"
+        echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+    - name: upgrade the disk with ehyp
+      id: upgrade
+      shell: bash
+      env:
+        EHYP: ${{ steps.ehyp.outputs.bin }}
+        TARGET: ${{ inputs.target }}
+        DISK: ${{ steps.assets.outputs.dir }}/disk.raw
+        BOOT: ${{ steps.assets.outputs.dir }}/boot.img
+        ROM: ${{ steps.assets.outputs.dir }}/macos.rom
+        VARS: ${{ steps.assets.outputs.dir }}/macos.vars
+        WORK: ${{ inputs.artifacts_dir }}
+        SHARE_DIR: ${{ inputs.artifacts_dir }}/share
+        SHARE_PORT: "8080"
+        EHYP_TAP: ${{ steps.net.outputs.tap }}
+        MACOS_STEPS: 14/steps
+      run: |
+        set -euo pipefail
+        mkdir -p "$WORK" "$SHARE_DIR"
+        cp "${{ steps.assets.outputs.dir }}/easyvm-agent-macos-amd64" "$WORK/easyvm-agent-macos-amd64"
+        python3 .github/actions/ehyp-upgrade/upgrade.py
+        test "$(cat "$WORK/booted")" = "true"
+        echo "booted=true" >> "$GITHUB_OUTPUT"
+        echo "allocated MiB: $(( $(du -B1 "$DISK" | cut -f1) >> 20 ))"
+
+    - name: stop ehyp
+      if: always()
+      shell: bash
+      run: |
+        set -u
+        curl -s -m 10 -X POST http://127.0.0.1:5997/api/command \
+          -H "Content-Type: application/json" -d '{"command":"stop"}' >/dev/null 2>&1 || true
+
+    - name: publish the upgraded disk to ghcr
+      if: inputs.publish_tag != '' && steps.upgrade.outputs.booted == 'true'
+      uses: easydev-org/easyactions/oci-push@main
+      with:
+        path: ${{ steps.assets.outputs.dir }}/disk.raw
+        tag: ${{ inputs.publish_tag }}
+        repository: ${{ inputs.disk_repository }}
+        media-type: application/vnd.easydev.disk.raw
+        token: ${{ github.token }}
+        compress: zstd
+        check-name: ehyp-upgrade-${{ inputs.publish_tag }}
