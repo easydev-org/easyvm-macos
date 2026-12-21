@@ -412,6 +412,18 @@ def main() -> int:
         make_picker_boot(BOOT, WORK / "boot-finalize.img")
         share_put("FINALIZE", b"1\n")
         start(recovery=True, picker_boot=True)
+        # THE PICKER IS OPENCORE'S TEXT BOOT MENU, NOT ICONS (MEASURED on the pod 2026-12-21):
+        #
+        #   OpenCore Boot Menu (REL-105-2025-07-07)
+        #   * 1. Macintosh HD
+        #     2. Recovery 14.8.9 (dmg)
+        #     3. macOS Base System (external)
+        #     4. Reset NVRAM
+        #     5. Toggle SIP (Disabled)
+        #
+        # The frame is almost black (mean ~0.5, ~5000 non-black pixels at 1920x1080). Clicking the
+        # old icon coordinates did nothing and the following Return booted item 1 (Macintosh HD,
+        # the installed system) instead of Recovery. Select item 3 with DOWN, DOWN, RETURN.
         picked = False
         t0 = time.time()
         while time.time() - t0 < 420:
@@ -421,23 +433,25 @@ def main() -> int:
                 continue
             try:
                 mean, (w, h) = frame_mean(png)
+                px = frame_px(png)
             except Exception:
                 time.sleep(3)
                 continue
-            if w >= 1200 and 1.0 < mean < 60.0:
+            if w >= 1200 and mean < 60.0 and 2000 < px < 100_000:
                 (WORK / "picker-finalize.png").write_bytes(png)
-                click(int(885 * w / 1920.0), int(543 * h / 1080.0))
-                time.sleep(2)
-                key("ret")
+                time.sleep(1)
+                for k in ("down", "down", "ret"):
+                    key(k)
+                    time.sleep(2)
                 picked = True
-                log("selected macOS Base System in the boot picker (mean %.1f)" % mean)
+                log("selected macOS Base System in the OpenCore text picker (mean %.1f, %d px)" % (mean, px))
                 break
             time.sleep(3)
         if not picked:
-            log("picker not detected; falling back to Return")
-            for _ in range(6):
-                time.sleep(5)
-                key("ret")
+            log("picker not detected; falling back to DOWN/DOWN/RETURN")
+            for k in ("down", "down", "ret"):
+                time.sleep(2)
+                key(k)
         try:
             wait_log("FINALIZED", FINALIZE_BUDGET, "FINALIZED")
         except SystemExit:
