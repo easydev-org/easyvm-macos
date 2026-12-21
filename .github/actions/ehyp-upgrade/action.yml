@@ -84,6 +84,10 @@ runs:
         sudo ip link set br-ehyp mtu "$MTU"
         sudo ip link set qemutap0 mtu "$MTU"
         sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+        # GitHub runners ship docker, whose default FORWARD policy is DROP (the pod is ACCEPT);
+        # allow the guest subnet so Apple CDN downloads work.
+        sudo iptables -A FORWARD -s 172.30.0.0/24 -j ACCEPT
+        sudo iptables -A FORWARD -d 172.30.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
         DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
         cat | sudo tee /tmp/dnsmasq-ehyp.conf >/dev/null <<EOF
         interface=br-ehyp
