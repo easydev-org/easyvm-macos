@@ -94,6 +94,14 @@ runs:
         sudo ip tuntap add dev qemutap0 mode tap user "$(id -un)" 2>/dev/null || true
         sudo ip link set qemutap0 master br-ehyp
         sudo ip link set qemutap0 up
+        # MTU: the runner's eth0 is 1450. The bridge/tap default to 1500, so large TLS packets from
+        # swcdn.apple.com were dropped and the installer's downloads timed out forever (MEASURED on
+        # the pod: BuildManifest.plist failed 3x in a row until the bridge MTU was set to 1450 and
+        # MSS clamped to PMTU; then the payload downloaded and the disk filled).
+        MTU=$(cat /sys/class/net/eth0/mtu 2>/dev/null || echo 1500)
+        sudo ip link set br-ehyp mtu "$MTU"
+        sudo ip link set qemutap0 mtu "$MTU"
+        sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
         # DNS: use the runner's resolver (resolv.conf first nameserver), not a public resolver the
         # guest may not be able to reach through the runner's network.
         DNS=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
