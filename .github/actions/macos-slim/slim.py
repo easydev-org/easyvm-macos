@@ -49,9 +49,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHARE = WORK / "installstate"
 
 WALLPAPER = {
-    "14": "Sonoma Abstract.jpg",
-    "15": "Sequoia Abstract.jpg",
-    "26": "Tahoe Abstract.heic",
+    "14": "Sonoma Horizon.jpg",
+    "15": "Sequoia Sunrise.heic",
+    "26": "DefaultAerial.heic",
 }
 
 CPU = ("Skylake-Client-v4,vendor=GenuineIntel,vmx=off,vmware-cpuid-freq=on,-pdpe1gb,"

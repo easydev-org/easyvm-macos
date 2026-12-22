@@ -1,11 +1,16 @@
 # macos-slim assets
 
-- `wallpapers/Sonoma Abstract.jpg`  — macOS 14 default abstract colour-wave wallpaper (Sonoma Light),
-  from `LAYTAT/macOS-Wallpapers` `14-Sonoma-Light.jpg`, resized to 3840x3840 JPEG q92. JPEG on purpose:
-  macOS 14's WallpaperAgent failed to decode a 10-bit HEVC `.heic` of it (black desktop).
-- `wallpapers/Sequoia Abstract.jpg` — macOS 15 Sequoia Light (`15-Sequoia-Light-6K.jpg`), 3840x3840 JPEG q92.
-- `wallpapers/Tahoe Abstract.heic`  — macOS 26 Tahoe Light (`26-Tahoe-Light-6K.png`), encoded with
-  `heif-enc -q 80` (10-bit HEVC).
+- `wallpapers/Sonoma Horizon.jpg`  — macOS 14 default landscape wallpaper (Sonoma), taken from the
+  original macOS 15 disk `System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/`
+  (3840x2160 HEIC, 8-bit 4:2:0, 5,134,834 B), transcoded to JPEG q92. JPEG on purpose: macOS 14's
+  WallpaperAgent cannot decode this HEIC ("Unsupported image url - image source failed to be
+  created", black desktop).
+- `wallpapers/Sequoia Sunrise.heic` — macOS 15 default landscape wallpaper (Sequoia Sunrise), taken
+  from the original macOS 15 disk `System/Library/Desktop Pictures/.wallpapers/Sequoia Sunrise/`
+  (3840x2160 HEIC, 8-bit 4:2:2, 6,089,113 B).
+- `wallpapers/DefaultAerial.heic`   — macOS 26 default landscape wallpaper (Tahoe aerial), taken
+  from the original macOS 26 disk `System/Library/Wallpapers/.default/`
+  (3840x2160 HEIC, 8-bit 4:4:4, 6,591,062 B).
 - `wallpapers/reference_thumb.json` — 48x27 RGB PNG (base64) thumbnail of each wallpaper (centre 16:9
   crop). `slim.py` compares the desktop screenshot outside the centre dialog against it; the
   screenshot of the right release matches with diff < 1, a different release is > 80.
