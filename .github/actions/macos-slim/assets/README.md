@@ -1,11 +1,9 @@
 # macos-slim assets
 
-- `wallpapers/Sonoma Horizon.jpg`  — macOS 14 default landscape wallpaper (Sonoma), taken from the
+- `wallpapers/Sonoma Horizon.heic`  — macOS 14 default landscape wallpaper (Sonoma), taken from the
   original macOS 14 disk (`macos14diag`) `System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/`
-  (3840x2160 HEIC, 8-bit 4:2:0, 5,134,834 B, md5 59e892d1a28339d7e8446eb28946b649 - byte-identical
-  to the macOS 15 copy), transcoded to JPEG q92. JPEG on purpose: in this QEMU VM macOS 14's
-  WallpaperAgent cannot decode the HEIC ("Unsupported image url - image source failed to be
-  created", black desktop; even the stock macOS 14 disk's own Sonoma.heic stays black).
+  (3840x2160 HEIC, 8-bit 4:2:0, 5,134,834 B, md5 59e892d1a28339d7e8446eb28946b649). Used as HEIC
+  directly: the pristine macOS 14 system decodes and paints it (pod: diff 1.2).
 - `wallpapers/Sequoia Sunrise.heic` — macOS 15 default landscape wallpaper (Sequoia Sunrise), taken
   from the original macOS 15 disk `System/Library/Desktop Pictures/.wallpapers/Sequoia Sunrise/`
   (3840x2160 HEIC, 8-bit 4:2:2, 6,089,113 B).

@@ -49,7 +49,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHARE = WORK / "installstate"
 
 WALLPAPER = {
-    "14": "Sonoma Horizon.jpg",
+    "14": "Sonoma Horizon.heic",
     "15": "Sequoia Sunrise.heic",
     "26": "DefaultAerial.heic",
 }
