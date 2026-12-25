@@ -100,6 +100,19 @@ def write_config(toml_path: pathlib.Path, recovery: bool, picker_boot: bool = Fa
     else:
         net = '[network]\ndevice = "virtio-net"\nmac = "52:54:00:56:4d:01"\n'
         share_listen = f"127.0.0.1:{SHARE_PORT}"
+    evio = os.environ.get("EHYP_EVIO", "") == "1"
+    evio_toml = ""
+    if evio:
+        evio_toml = (
+            "[virtio.evio-channel]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "listen = \"tcp:127.0.0.1:19130\"\n"
+            "[virtio.evio-shmem]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "size_mib = 16\n"
+        )
     toml = f"""machine = "q35"
 memory_mib = 12288
 memory_low_mib = 2048
@@ -132,7 +145,7 @@ overlay = false
 [storage]
 controller = "virtio-blk"
 second_disk = "virtio-blk"
-{net}[share]
+{net}{evio_toml}[share]
 listen = "{share_listen}"
 dir = "{SHARE_DIR}"
 [input]
