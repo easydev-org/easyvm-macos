@@ -49,7 +49,7 @@ VARS = pathlib.Path(os.environ["VARS"])
 SHARE_DIR = pathlib.Path(os.environ["SHARE_DIR"])
 SHARE_PORT = int(os.environ.get("SHARE_PORT", "8080"))
 LISTEN = os.environ.get("EHYP_LISTEN", "127.0.0.1:5997")
-AGENT_LISTEN = os.environ.get("EHYP_AGENT_LISTEN", "0.0.0.0:47590")
+# AGENT_LISTEN removed: EVRP runs over evio-channel (listen = "evrp:")
 DISK_GB = int(os.environ.get("DISK_GB", "128"))
 # Diagnostic resume: "A" (default) runs all phases; "C" / "D" resume an existing prepared/finalized
 # disk without redoing the earlier phases (used to verify a later phase on the pod without waiting

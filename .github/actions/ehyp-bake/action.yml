@@ -90,8 +90,8 @@ runs:
         set -euo pipefail
         # The installer downloads the macOS payload from swcdn.apple.com, which the in-process slirp
         # cannot reach. Give the guest a real TAP on a host bridge with DHCP + NAT, exactly like the
-        # qemu macOS leg. The bridge carries the host HTTP share at 172.30.0.1:8080 and the reverse
-        # agent at 172.30.0.1:47590.
+        # qemu macOS leg. The bridge carries the host HTTP share at 172.30.0.1:8080; guest control
+        # (EVRP over evio-channel) needs no bridge port.
         sudo ip link add br-ehyp type bridge 2>/dev/null || true
         sudo ip addr add 172.30.0.1/24 dev br-ehyp 2>/dev/null || true
         sudo ip link set br-ehyp up
