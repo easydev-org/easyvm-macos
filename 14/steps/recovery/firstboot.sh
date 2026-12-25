@@ -1,5 +1,9 @@
 #!/bin/sh
-# FIRST BOOT of the freshly installed macOS: install OUR agent, then get out of the way.
+# FIRST BOOT of the freshly installed macOS: install our evcore kext / EVRP runner, then get out of the way.
+#
+# The old easyvm-agent reverse-connection daemon is GONE: guest control now runs over the
+# evio-channel EVRP server inside evcore.kext (installed to /Library/Extensions with the
+# todo-runner LaunchDaemon that executes EXEC / FS_DELETE / KILL scripts written by evcore).
 #
 # = WHEN IT RUNS =========================================================================
 #
@@ -12,7 +16,7 @@
 # The account does not exist yet when the very first boot starts: Recovery wrote the user record, but
 # the directory service has to come up before `launchd` can finish. A LaunchDaemon that runs too
 # early would fail to find its tools. So this waits for `/usr/bin/curl` and a working user database,
-# then installs the agent. The daemon is removed at the end so it never runs twice.
+# then installs evcore + the EVRP runner. The daemon is removed at the end so it never runs twice.
 
 set -u
 PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin
@@ -22,9 +26,10 @@ LABEL=org.easyvm.firstboot
 SHARE="${SHARE:-http://172.30.0.1:8080/shared}"
 BASE="/Library/Application Support/easyvm"
 DAEMON="/Library/LaunchDaemons/$LABEL.plist"
-AGENT=/usr/local/bin/easyvm-agent
-AGENT_LABEL=org.easyvm.agent
+AGENT=/usr/local/bin/evcore-evrp-runner
+AGENT_LABEL=org.easydev.evrp-runner
 AGENT_PLIST=/Library/LaunchDaemons/$AGENT_LABEL.plist
+KEXT=/Library/Extensions/evcore.kext
 LOG=/var/log/easyvm-firstboot.log
 
 mkdir -p /var/log 2>/dev/null || :
@@ -69,34 +74,38 @@ if ! curl -fsS --max-time 6 -o /dev/null "$SHARE/m14.log" 2>/dev/null; then
     log "share not reachable yet; continuing with LOCAL staged files only"
 fi
 
-# THE AGENT, staged into the target by launch.sh (self-contained - no HTTP share dependency).
+# THE EVCORE KEXT + EVRP RUNNER, staged into the target by launch.sh (self-contained).
 #
-# /usr/local/bin DOES NOT EXIST ON A FRESH macOS. MEASURED from the booted disk: the daemon RAN
-# (.easyvm-firstboot-ran + /var/log/easyvm-firstboot.log both exist) but the agent never appeared.
-# `mv $AGENT.new /usr/local/bin/easyvm-agent` fails with "No such file or directory" when the
-# directory is missing, and the old code then `exit 1`ed - so the agent was never installed and never
-# dialed in. Create the directory first; this is the difference between an agent and a login screen.
+# EVRP over evio-channel is served by evcore.kext (1af4:106a) installed to /Library/Extensions, so
+# launchd rebuilds the Auxiliary Kernel Collection (AuxKC) and the kext loads at the next boot.
+# The kext writes EXEC/FS_DELETE/KILL scripts to /tmp/evcore-todo-* and needs a user-context
+# runner (the old FileOS /bin/fileos-evrp-runner is not present on a stock macOS): this
+# LaunchDaemon consumes those markers and runs the scripts as root.
 /bin/mkdir -p /usr/local/bin 2>/dev/null || :
-slog "installing the agent from $BASE"
-if [ -f "$BASE/easyvm-agent-macos-amd64" ]; then
-    cp "$BASE/easyvm-agent-macos-amd64" "$AGENT.new" || { slog "agent copy failed"; exit 1; }
+slog "installing evcore + EVRP runner from $BASE"
+if [ -d "$BASE/evcore.kext" ]; then
+    rm -rf "$KEXT"
+    cp -R "$BASE/evcore.kext" "$KEXT" || { slog "evcore.kext copy failed"; exit 1; }
 else
-    # fall back to the HTTP share, for a disk whose target staging predated this change
-    curl -fsS --max-time 60 "$SHARE/easyvm-agent-macos-amd64" -o "$AGENT.new" || {
-        slog "agent not staged and HTTP download failed"; exit 1; }
+    curl -fsS --max-time 60 "$SHARE/evcore.tgz" -o /tmp/evcore.tgz || {
+        slog "evcore.kext not staged and HTTP download failed"; exit 1; }
+    rm -rf "$KEXT"
+    tar -xzf /tmp/evcore.tgz -C /Library/Extensions || { slog "evcore.kext untar failed"; exit 1; }
+fi
+chown -R 0:0 "$KEXT"
+chmod 755 "$KEXT/Contents/MacOS/evcore"
+slog "evcore.kext installed at $KEXT"
+
+if [ -f "$BASE/evcore-evrp-runner" ]; then
+    cp "$BASE/evcore-evrp-runner" "$AGENT.new" || { slog "runner copy failed"; exit 1; }
+else
+    curl -fsS --max-time 60 "$SHARE/evcore-evrp-runner" -o "$AGENT.new" || {
+        slog "runner not staged and HTTP download failed"; exit 1; }
 fi
 chmod 755 "$AGENT.new"
-mv "$AGENT.new" "$AGENT" || { slog "cannot place the agent"; exit 1; }
-slog "agent installed at $AGENT"
+mv "$AGENT.new" "$AGENT" || { slog "cannot place the EVRP runner"; exit 1; }
+slog "EVRP runner installed at $AGENT"
 
-# THE AGENT'S OWN LAUNCHDAEMON - AND IT DIALS OUT, IT DOES NOT LISTEN ==================
-#
-# `easyvm-agent` serves /healthz, /info and /exec, but the pipeline is NAT-only: nothing outside can
-# open a connection INTO the guest. So the agent takes `-connect 172.30.0.1:47590` and opens ONE
-# outbound connection to the daemon's bridge listener at boot (reverse.go in the daemon owns the
-# accept side). `-port` would make it LISTEN inside the guest, which NAT cannot reach - that is the
-# shape this leg must not use. The address is the daemon's bridge, the same one the guest fetched
-# this script from.
 cat > "$AGENT_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -105,42 +114,38 @@ cat > "$AGENT_PLIST" <<PLIST
     <key>Label</key><string>${AGENT_LABEL}</string>
     <key>ProgramArguments</key>
     <array>
+        <string>/bin/sh</string>
         <string>${AGENT}</string>
-        <string>-connect</string>
-        <string>172.30.0.1:47590</string>
     </array>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
-    <key>StandardOutPath</key><string>/var/log/easyvm-agent.log</string>
-    <key>StandardErrorPath</key><string>/var/log/easyvm-agent.log</string>
+    <key>StandardOutPath</key><string>/var/log/evcore-evrp-runner.log</string>
+    <key>StandardErrorPath</key><string>/var/log/evcore-evrp-runner.log</string>
 </dict>
 </plist>
 PLIST
 chown 0:0 "$AGENT_PLIST"
 chmod 644 "$AGENT_PLIST"
-slog "agent LaunchDaemon written"
+slog "EVRP runner LaunchDaemon written"
 
-# START THE AGENT - THREE WAYS, so one failure does not mean "no agent" ==================
-#
-# 1) launchctl bootstrap (system domain) is the clean way; it can fail VERY early in first boot while
-#    the system domain is still coming up, hence the retries.
-# 2) launchctl load -w is the legacy spelling, still accepted.
-# 3) A direct `nohup … &` as root - NOT tied to login and NOT tied to launchd - guarantees the agent
-#    process exists even if both launchctl calls fail. The agent's own reconnect loop keeps dialing.
-# MEASURED need: the daemon ran but no agent appeared; the missing piece was the spawn, so we make the
-# spawn impossible to miss.
 n=0
 while [ "$n" -lt 10 ]; do
-    if launchctl bootstrap system "$AGENT_PLIST" 2>>"$LOG"; then slog "agent bootstrapped (system)"; break; fi
-    if launchctl load -w "$AGENT_PLIST" 2>>"$LOG"; then slog "agent loaded (-w)"; break; fi
+    if launchctl bootstrap system "$AGENT_PLIST" 2>>"$LOG"; then slog "evrp runner bootstrapped (system)"; break; fi
+    if launchctl load -w "$AGENT_PLIST" 2>>"$LOG"; then slog "evrp runner loaded (-w)"; break; fi
     n=$((n + 1)); sleep 2
 done
-# Direct fallback (idempotent with KeepAlive: two instances is harmless, the daemon accepts one dial).
-if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
-    slog "launchctl did not start the agent; launching it directly"
-    /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
+if ! pgrep -f "evcore-evrp-runner" >/dev/null 2>&1; then
+    slog "launchctl did not start the EVRP runner; launching it directly"
+    /usr/bin/nohup /bin/sh "$AGENT" >>/var/log/evcore-evrp-runner.log 2>&1 &
 fi
-slog "agent start attempted"
+slog "EVRP runner start attempted"
+
+# Rebuild the kernel collection so the newly installed evcore.kext binds at the next boot. The kext
+# is unsigned; csr-active-config=0x3e7 (from OpenCore NVRAM) allows it. Failure is non-fatal: the
+# caller may still inject the kext from the host (OpenCore Kernel/Add).
+if [ -x /usr/bin/kmutil ]; then
+    /usr/bin/kmutil build-collection --force 2>>"$LOG" && slog "kmutil build-collection ok" || slog "kmutil build-collection failed (evcore will need OpenCore injection)"
+fi
 
 # = INSTALL skipsetup.pkg AT FIRST BOOT, WHERE SystemVersion.plist EXISTS ================
 #
@@ -190,19 +195,19 @@ fi
 # ENSURE THE AGENT IS STILL RUNNING after the account work (admin.pkg's installer can be slow or
 # re-run launchd), and do NOT remove the setup daemon unless the agent is genuinely alive - keeping
 # the daemon means a later boot retries.
-if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
-    slog "agent not running after account step; relaunching directly"
-    /usr/bin/nohup "$AGENT" -connect 172.30.0.1:47590 >>/var/log/easyvm-agent.log 2>&1 &
+if ! pgrep -f "evcore-evrp-runner" >/dev/null 2>&1; then
+    slog "evrp runner not running after account step; relaunching directly"
+    /usr/bin/nohup /bin/sh "$AGENT" >>/var/log/evcore-evrp-runner.log 2>&1 &
     sleep 2
 fi
-if ! pgrep -f "easyvm-agent" >/dev/null 2>&1; then
-    slog "agent STILL not running; keeping the first-boot daemon for the next boot"
+if ! pgrep -f "evcore-evrp-runner" >/dev/null 2>&1; then
+    slog "evrp runner STILL not running; keeping the first-boot daemon for the next boot"
     exit 1
 fi
-slog "agent is running"
+slog "evrp runner is running"
 
 # report success to the share FIRST, then remove ourselves so a failure keeps the daemon for a retry
-curl -fsS --max-time 5 -X POST --data-binary "AGENT_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
+curl -fsS --max-time 5 -X POST --data-binary "EVCORE_OK" "$SHARE/m14.log" >/dev/null 2>&1 || :
 slog "done; removing the first-boot daemon"
 launchctl bootout system "$DAEMON" 2>> "$LOG" || :
 rm -f "$DAEMON"

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Poll /tmp/evcore-todo-<seq> markers written by evcore.kext (EVRP EXEC / FS_DELETE / KILL).
+# Each marker contains the path of a script; run it detached and delete the marker.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+while :; do
+    for t in /tmp/evcore-todo-*; do
+        [ -f "$t" ] || continue
+        s=$(cat "$t" 2>/dev/null)
+        rm -f "$t"
+        [ -n "$s" ] && [ -f "$s" ] && /bin/sh "$s" >/dev/null 2>&1 < /dev/null &
+    done
+    sleep 0.2
+done

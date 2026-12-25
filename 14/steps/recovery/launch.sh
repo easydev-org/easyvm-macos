@@ -10,7 +10,7 @@
 #
 # So Recovery never draws its menu: at the moment it would, it runs THIS script instead. The channel
 # is the daemon's HTTP share - the same `http://172.30.0.1:8080/shared/<name>` a Windows leg's guest
-# fetches its agent from - so nothing in here needs virtio-9p, a mounted share or a login.
+# fetches its evcore kext/runner from - so nothing in here needs virtio-9p, a mounted share or a login.
 #
 # = WHAT IT DOES, IN ORDER ===============================================================
 #
@@ -284,7 +284,7 @@ if curl -sf --max-time 10 "$SHARE_URL/FINALIZE" -o /dev/null 2>/dev/null; then
         sleep 2
     done
     say "finalize: Data volume is at $DV"
-    for f in m14-firstboot.sh admin.pkg skipsetup.pkg easyvm-agent-macos-amd64 org.easyvm.firstboot.plist; do fetch_share "$f"; done
+    for f in m14-firstboot.sh admin.pkg skipsetup.pkg evcore.tgz evcore-evrp-runner org.easyvm.firstboot.plist; do fetch_share "$f"; done
     {
         echo "=== FINALIZE APFS LIST ==="; /usr/sbin/diskutil apfs list 2>&1
         echo "=== FINALIZE /Volumes ==="; ls -1 /Volumes 2>&1
@@ -297,12 +297,16 @@ if curl -sf --max-time 10 "$SHARE_URL/FINALIZE" -o /dev/null 2>/dev/null; then
     cp -f "$SHARE/m14-firstboot.sh" "$support/firstboot.sh" || { report "FINALIZE-FAIL cp firstboot"; exit 1; }
     cp -f "$SHARE/admin.pkg" "$support/admin.pkg" || { report "FINALIZE-FAIL cp admin"; exit 1; }
     cp -f "$SHARE/skipsetup.pkg" "$support/skipsetup.pkg" || { report "FINALIZE-FAIL cp skipsetup"; exit 1; }
-    cp -f "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "FINALIZE-FAIL cp agent"; exit 1; }
+    cp -f "$SHARE/evcore.tgz" "$support/evcore.tgz" || { report "FINALIZE-FAIL cp evcore.tgz"; exit 1; }
+    
+    tar -xzf "$SHARE/evcore.tgz" -C "$support" || { report "FINALIZE-FAIL untar evcore"; exit 1; }
+    cp -f "$SHARE/evcore-evrp-runner" "$support/evcore-evrp-runner" || { report "FINALIZE-FAIL cp evrp-runner"; exit 1; }
     cp -f "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "FINALIZE-FAIL cp plist"; exit 1; }
     : > "$db/.AppleSetupDone" || { report "FINALIZE-FAIL touch AppleSetupDone"; exit 1; }
-    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" 2>/dev/null || :
-    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" 2>/dev/null || :
-    chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
+    chown -R 0:0 "$support/evcore.kext" "$support/evcore.tgz" 2>/dev/null || :
+    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/evcore-evrp-runner" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" 2>/dev/null || :
+    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" "$db/.AppleSetupDone" "$support/evcore.tgz" 2>/dev/null || :
+    chmod 0755 "$support/firstboot.sh" "$support/evcore-evrp-runner" 2>/dev/null || :
     # FLUSH to the block device before the host stops qemu (same reason as the STAGED sync).
     /bin/sync 2>/dev/null || :; /bin/sync 2>/dev/null || :; sleep 2; /bin/sync 2>/dev/null || :
     # VERIFY: read the marker/daemon back through the mounted path.
@@ -369,7 +373,7 @@ prepare_first_boot() {
     support="$TARGET_VOL/Library/Application Support/easyvm"
     daemons="$TARGET_VOL/Library/LaunchDaemons"
     say "prepare done; installing skipsetup.pkg + staging firstboot into $TARGET_VOL"
-    for f in m14-firstboot.sh admin.pkg skipsetup.pkg easyvm-agent-macos-amd64 org.easyvm.firstboot.plist; do fetch_share "$f"; done
+    for f in m14-firstboot.sh admin.pkg skipsetup.pkg evcore.tgz evcore-evrp-runner org.easyvm.firstboot.plist; do fetch_share "$f"; done
     /usr/sbin/installer -pkg "$SHARE/skipsetup.pkg" -target "$TARGET_VOL" -verboseR >>"$LOG" 2>&1 ||
         { report "STAGE-FAIL skipsetup.pkg"; return 1; }
     report "SKIPSETUP-OK"
@@ -380,11 +384,15 @@ prepare_first_boot() {
     # STAGE skipsetup.pkg TOO, to be installed at FIRST BOOT (SystemVersion.plist exists then; at
     # USR1 it does not, so its SetupAssistant-preference step was skipped and Setup Assistant showed).
     cp -f "$SHARE/skipsetup.pkg" "$support/skipsetup.pkg" || { report "STAGE-FAIL cp skipsetup"; return 1; }
-    cp -f "$SHARE/easyvm-agent-macos-amd64" "$support/easyvm-agent-macos-amd64" || { report "STAGE-FAIL cp agent"; return 1; }
+    cp -f "$SHARE/evcore.tgz" "$support/evcore.tgz" || { report "STAGE-FAIL cp evcore.tgz"; return 1; }
+    
+    tar -xzf "$SHARE/evcore.tgz" -C "$support" || { report "STAGE-FAIL untar evcore"; return 1; }
+    cp -f "$SHARE/evcore-evrp-runner" "$support/evcore-evrp-runner" || { report "STAGE-FAIL cp evrp-runner"; return 1; }
     cp -f "$SHARE/org.easyvm.firstboot.plist" "$daemons/org.easyvm.firstboot.plist" || { report "STAGE-FAIL cp plist"; return 1; }
-    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
-    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
-    chmod 0755 "$support/firstboot.sh" "$support/easyvm-agent-macos-amd64" 2>/dev/null || :
+    chown -R 0:0 "$support/evcore.kext" "$support/evcore.tgz" 2>/dev/null || :
+    chown 0:0 "$support/admin.pkg" "$support/skipsetup.pkg" "$support/firstboot.sh" "$support/evcore-evrp-runner" "$daemons/org.easyvm.firstboot.plist" 2>/dev/null || :
+    chmod 0644 "$support/admin.pkg" "$support/skipsetup.pkg" "$daemons/org.easyvm.firstboot.plist" "$support/evcore.tgz" 2>/dev/null || :
+    chmod 0755 "$support/firstboot.sh" "$support/evcore-evrp-runner" 2>/dev/null || :
 
     : > "$TARGET_VOL/private/var/db/.easyvm-firstboot-staged" 2>/dev/null || :
 

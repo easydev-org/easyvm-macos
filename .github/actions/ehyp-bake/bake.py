@@ -9,7 +9,7 @@ pod (2026-12-20):
   * virtio-vga + ramfb + sercon, xHCI 8 ports keyboard+tablet, AppleSMC, 12 GiB low-2G split,
     madt_both + acpi cpus, mperf_fix
   * virtio-net on ehyp's in-process slirp: the host HTTP share is forwarded to the guest at
-    172.30.0.1:8080 / 10.0.2.2:8080, and the reverse agent at 172.30.0.1:47590
+    172.30.0.1:8080 / 10.0.2.2:8080, and EVRP over evio-channel (`listen = "evrp:"`)
 
 Recovery injection needs NO virtio-9p: `patch_recovery.py` rewrites rc.cdrom.sh so the SECOND entry
 (after DiskArbitration and the network are up) fetches launch.sh from the host HTTP share and runs
@@ -20,7 +20,7 @@ Phases (same as 14/steps/install.py):
   A  boot patched Recovery; wait for `STAGED` in the share's m14.log
   B  boot the prepared disk; wait for the disk allocation to pass the prepare size and settle
   C  boot Recovery again with FINALIZE on the share (picker-enabled boot.img); wait for `FINALIZED`
-  D  boot the installed disk; wait for easyvm-agent /healthz
+  D  boot the installed disk; wait for EVRP over evio-channel (/healthz)
 
 Inputs (environment):
   EHYP, DISK, RECOVERY (raw image), BOOT, ROM, VARS, WORK, SHARE_DIR
@@ -94,7 +94,7 @@ def write_config(toml_path: pathlib.Path, recovery: bool, picker_boot: bool = Fa
     if tap:
         # Real TAP on the host bridge: the installer downloads the macOS payload from Apple's CDN
         # (swcdn.apple.com), which the in-process slirp cannot reach. The bridge also carries the
-        # host HTTP share at 172.30.0.1:<SHARE_PORT> and the reverse agent at 172.30.0.1:47590.
+        # host HTTP share at 172.30.0.1:<SHARE_PORT>.
         net = f'[network]\ndevice = "virtio-net"\nmac = "52:54:00:56:4d:01"\ntap = "{tap}"\nup = true\n'
         share_listen = f"172.30.0.1:{SHARE_PORT}"
     else:
@@ -103,11 +103,14 @@ def write_config(toml_path: pathlib.Path, recovery: bool, picker_boot: bool = Fa
     evio = os.environ.get("EHYP_EVIO", "") == "1"
     evio_toml = ""
     if evio:
+        # `evrp:` starts ehyp's in-process EVRP-over-evio bridge (replaces easyvm-agent: the
+        # HTTP /api/command agent command serves /healthz /info /exec /shutdown /set_display /
+        # /list /get /put /rm over this channel).
         evio_toml = (
             "[virtio.evio-channel]\n"
             "enabled = true\n"
             "transport = \"auto\"\n"
-            "listen = \"tcp:127.0.0.1:19130\"\n"
+            "listen = \"evrp:\"\n"
             "[virtio.evio-shmem]\n"
             "enabled = true\n"
             "transport = \"auto\"\n"
@@ -213,8 +216,7 @@ def start(recovery: bool, picker_boot: bool = False) -> None:
     env["RUST_LOG"] = "info"
     logf = open(WORK / "ehyp.log", "ab")
     PROC = subprocess.Popen(
-        [EHYP, "serve", "--config", str(toml), "--listen", LISTEN,
-         "--agent-listen", AGENT_LISTEN],
+        [EHYP, "serve", "--config", str(toml), "--listen", LISTEN],
         stdout=logf, stderr=subprocess.STDOUT, env=env)
     # wait for the API to answer
     deadline = time.time() + 30
@@ -281,7 +283,7 @@ def wait_log(marker: str, budget: int, label: str) -> str:
 
 
 def stage_share() -> None:
-    """Populate the host share with launch.sh, firstboot.sh, plists, account files, pkgs, agent."""
+    """Populate the host share with launch.sh, firstboot.sh, plists, account files, pkgs, evcore."""
     here = pathlib.Path(__file__).resolve().parent
     steps = pathlib.Path(os.environ.get("MACOS_STEPS", "14/steps"))
     acct = WORK / "account"
@@ -296,9 +298,15 @@ def stage_share() -> None:
     share_put("m14-kcpassword", (acct / "m14-kcpassword").read_bytes())
     for pkg in ("skipsetup.pkg", "admin.pkg"):
         share_put(pkg, (steps / "recovery" / "pkg" / pkg).read_bytes())
-    agent = WORK / "easyvm-agent-macos-amd64"
-    if agent.exists():
-        share_put(agent.name, agent.read_bytes())
+    # EvGpu/evcore kext + EVRP runner replace the old easyvm-agent reverse-connection daemon.
+    evcore = WORK / "evcore.tgz"
+    if not evcore.exists():
+        evcore = pathlib.Path(os.environ.get("EVCORE_TGZ", str(WORK / "evcore.tgz")))
+    if evcore.exists():
+        share_put("evcore.tgz", evcore.read_bytes())
+    runner = pathlib.Path(os.environ.get("EVCORE_RUNNER", str(WORK / "evcore-evrp-runner")))
+    if runner.exists():
+        share_put("evcore-evrp-runner", runner.read_bytes())
     share_put("m14.log", b"")
     log("staged payloads in %s" % SHARE_DIR)
 
@@ -541,8 +549,8 @@ def main() -> int:
         stop()
 
 
-    # ---------------- PHASE D: boot installed disk, wait for agent ----------------
-    log("PHASE D: boot the installed disk and wait for easyvm-agent")
+    # ---------------- PHASE D: boot installed disk, wait for EVRP over evio ----------------
+    log("PHASE D: boot the installed disk and wait for EVRP over evio-channel")
     start(recovery=False)
     for _ in range(6):
         time.sleep(5)
@@ -563,7 +571,7 @@ def main() -> int:
     shot = screenshot()
     if shot:
         (WORK / "screenshot.png").write_bytes(shot)
-    log("agent connected=%s info=%r" % (agent_ok, info[:120]))
+    log("evio EVRP connected=%s info=%r" % (agent_ok, info[:120]))
     stop()
 
     state = {"booted": True, "agent_connected": agent_ok, "disk_mib": alloc_mib()}
