@@ -32,7 +32,7 @@ inputs:
     required: false
     default: ''
   driver_tag:
-    description: 'ghcr tag holding the Darwin evcore.tgz + evcore-evrp-runner driver bundle.'
+    description: 'ghcr tag holding the drivers-darwin.tar bundle (evcore.tgz + evcore-evrp-runner).'
     required: false
     default: 'drivers-darwin'
   disks_repository:
@@ -180,8 +180,12 @@ runs:
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$BOOT_TAG" "$d/boot.img" 8
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$ROM_TAG" "$d/macos.rom" 8
         bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$VARS_TAG" "$d/macos.vars" 8
-        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DRIVER_TAG" "$d/evcore.tgz" 8
-        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DRIVER_TAG" "$d/evcore-evrp-runner" 8
+        # drivers-darwin is one tar holding evcore.tgz + evcore-evrp-runner (pull-artifact.sh
+        # fetches one layer per tag).
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "$DRIVER_TAG" "$d/drivers-darwin.tar" 8
+        tar -xf "$d/drivers-darwin.tar" -C "$d"
+        test -s "$d/evcore.tgz"
+        test -s "$d/evcore-evrp-runner"
         # Recovery is a compressed DMG; bake.py patches it and converts it to a raw HFS image.
         sudo apt-get install -y --no-install-recommends dmg2img >/dev/null
         ls -la "$d"
