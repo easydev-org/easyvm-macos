@@ -94,7 +94,7 @@ runs:
         # no prebuilt binary: build the static one from the easy-hypervisor repo at the pinned ref
         git clone --depth 1 --branch "${EHYP_REF:-main}" \
           https://github.com/easydev-org/easy-hypervisor "$RUNNER_TEMP/easy-hypervisor"
-        sudo apt-get install -y --no-install-recommends protobuf-compiler build-essential pkg-config >/dev/null
+        sudo apt-get install -y --no-install-recommends protobuf-compiler build-essential pkg-config musl-tools >/dev/null
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
         export PATH="$HOME/.cargo/bin:$PATH"
         ( cd "$RUNNER_TEMP/easy-hypervisor" && sh scripts/build-static.sh )
