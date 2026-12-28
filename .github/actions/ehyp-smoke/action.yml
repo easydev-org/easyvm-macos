@@ -141,6 +141,7 @@ runs:
       shell: bash
       env:
         EHYP: ${{ steps.ehyp.outputs.bin }}
+        EHYP_EVIO: 1
         FAMILY: ${{ inputs.family }}
         DISK: ${{ steps.pull.outputs.raw }}
         WORK: ${{ inputs.artifacts_dir }}

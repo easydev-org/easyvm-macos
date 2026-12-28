@@ -84,6 +84,20 @@ def write_config(family: str, toml_path: pathlib.Path) -> None:
     """The machine TOML for the family (typed schema, no legacy env switches). Firmware paths are
     taken from $FIRMWARE_DIR / $OVMF_CODE / $OVMF_VARS."""
     fw = pathlib.Path(os.environ.get("FIRMWARE_DIR", ""))
+    evio = os.environ.get("EHYP_EVIO", "") == "1"
+    evio_toml = ""
+    if evio:
+        # EVRP runs over evio-channel (replaces the removed reverse easyvm-agent channel).
+        evio_toml = (
+            "\n[virtio.evio-channel]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "listen = \"evrp:\"\n"
+            "[virtio.evio-shmem]\n"
+            "enabled = true\n"
+            "transport = \"auto\"\n"
+            "size_mib = 16\n"
+        )
     if family == "windows":
         code = pathlib.Path(os.environ.get("OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
         vars_src = pathlib.Path(os.environ.get("OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
@@ -164,7 +178,7 @@ applesmc = true
 [acpi]
 madt_both = true
 cpus = true
-"""
+{evio_toml}"""
     toml_path.write_text(toml)
 
 
