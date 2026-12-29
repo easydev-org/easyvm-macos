@@ -230,7 +230,20 @@ def main() -> int:
             extract_sparse(args.disk, off, length, apfs)
             container = pyfsapfs.open(apfs)
         else:
-            container = pyfsapfs.open_file_object(_Slice(disk_f, off, length))
+            try:
+                container = pyfsapfs.open_file_object(_Slice(disk_f, off, length))
+            except OSError as e:
+                # Ubuntu 24.04's python3-fsapfs (20201107) cannot initialize its libcaes cipher
+                # with OpenSSL 3.0: "libcaes_context_initialize: unable to set padding in context".
+                # The PyPI libfsapfs-python wheel bundles a current libfsapfs/libcaes and works.
+                raise SystemExit(
+                    f"pyfsapfs could not open the APFS container: {e}\n"
+                    "If this is Ubuntu 24.04's python3-fsapfs 20201107 with OpenSSL 3, install the\n"
+                    "self-contained PyPI wheel instead:\n"
+                    "  pip install --target <dir> libfsapfs-python   # or: pip install libfsapfs-python\n"
+                    "  PYTHONPATH=<dir> python3 scripts/extract-macos-boot.py ...\n"
+                    "(the wheel ships pyfsapfs.cpython-312-x86_64-linux-gnu.so; it links only libc)"
+                )
         names = []
         for v in container.volumes:
             try:

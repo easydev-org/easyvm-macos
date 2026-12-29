@@ -78,7 +78,7 @@ runs:
         sudo apt-get update -qq
         sudo apt-get install -y --no-install-recommends zstd iproute2 dnsmasq qemu-utils ovmf python3-pil python3-numpy >/dev/null
         if [ "${{ inputs.ocless }}" = "true" ]; then
-          sudo apt-get install -y --no-install-recommends cmake gnu-efi mtools python3-fsapfs >/dev/null
+          sudo apt-get install -y --no-install-recommends cmake gnu-efi mtools >/dev/null
         fi
         test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
         sudo chmod 666 /dev/kvm
@@ -164,8 +164,13 @@ runs:
         ( cd "$src/loader/macos-xnu" && mkdir -p build && cd build \
           && cmake .. -DGNU_EFI_DIR=/usr >/dev/null && make )
         ls -la "$src/loader/macos-xnu/build/xnu-loader.efi"
-        # 2. extract BootKC / arv / boot-args from the published disk (APFS Preboot, read in place)
-        python3 scripts/extract-macos-boot.py "$DISK" --out "$RUNNER_TEMP/ehyp-ocless/extracted"
+        # 2. extract BootKC / arv / boot-args from the published disk (APFS Preboot, read in place).
+        # Ubuntu 24.04's python3-fsapfs 20201107 cannot decrypt APFS key bags with OpenSSL 3.0
+        # ("libcaes_context_initialize: unable to set padding in context"), so use the
+        # self-contained PyPI wheel (libfsapfs-python, links only libc).
+        python3 scripts/fetch-pyfsapfs-wheel.py --out "$RUNNER_TEMP/pyfsapfs-wheel"
+        PYTHONPATH="$RUNNER_TEMP/pyfsapfs-wheel" \
+          python3 scripts/extract-macos-boot.py "$DISK" --out "$RUNNER_TEMP/ehyp-ocless/extracted"
         # 3. boot.img is only the FAT32 ESP container; BOOTX64.EFI becomes xnu-loader.efi
         python3 "$src/scripts/mk-macos-ocless-esp.py" \
           "$FIRMWARE_DIR/boot.img" "$src/loader/macos-xnu/build/xnu-loader.efi" \
