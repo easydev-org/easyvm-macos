@@ -199,7 +199,11 @@ def main() -> int:
         system_uuid = str(system.get_identifier())
         # The APFS volume GROUP uuid is the Data volume's uuid (measured: libignition's
         # "volume group uuid" equals the Data volume uuid; the Preboot uuid is a different one).
-        volgroup_uuid = data_uuid
+        # UPPERCASE is required: XNU's lookup_boot_device compares the /chosen UUID against the
+        # APFS volume-group UUID string case-sensitively ("Failed to find an AppleAPFSVolume
+        # matching 75dba82b-... as a volume or volume group" -> apfs_boot_util SIGABRT when
+        # lowercase is passed; measured on macos14-slim).
+        volgroup_uuid = data_uuid.upper()
 
         root = preboot.get_root_directory()
         entries = list(walk(root, ""))
