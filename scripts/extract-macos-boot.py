@@ -89,6 +89,48 @@ def extract_sparse(img: str, off: int, length: int, dest: str) -> None:
             pos += n
 
 
+class _Slice:
+    """A file-like read-only view of [off, off+length) of a disk image.
+
+    pyfsapfs.open_file_object() accepts any object with read/seek, so the APFS partition can be
+    read in place; copying it to a scratch file first took ~2 minutes and 128 GiB of sparse space
+    (and filled small runners).
+    """
+
+    def __init__(self, f, off: int, length: int):
+        self.f = f
+        self.off = off
+        self.length = length
+        self.pos = 0
+
+    def seek(self, p: int, whence: int = 0) -> int:
+        if whence == 0:
+            self.pos = p
+        elif whence == 1:
+            self.pos += p
+        elif whence == 2:
+            self.pos = self.length + p
+        return self.pos
+
+    def tell(self) -> int:
+        return self.pos
+
+    def read(self, n: int = -1) -> bytes:
+        if n is None or n < 0:
+            n = self.length - self.pos
+        n = max(0, min(n, self.length - self.pos))
+        self.f.seek(self.off + self.pos)
+        b = self.f.read(n)
+        self.pos += len(b)
+        return b
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+
 def walk(fe, path, depth=0, max_depth=8):
     """Yield (path, file_entry) for every file under fe."""
     try:
@@ -179,10 +221,16 @@ def main() -> int:
     os.makedirs(args.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="apfs-")
     apfs = os.path.join(tmp, "apfs.raw")
+    disk_f = open(args.disk, "rb", buffering=0)
     try:
-        print("extracting APFS partition to a sparse scratch file ...", flush=True)
-        extract_sparse(args.disk, off, length, apfs)
-        container = pyfsapfs.open(apfs)
+        # Read the partition in place (no 128 GiB scratch copy): open_file_object() takes any
+        # object with read/seek. --keep-apfs still materializes a sparse copy for inspection.
+        if args.keep_apfs:
+            print("extracting APFS partition to a sparse scratch file ...", flush=True)
+            extract_sparse(args.disk, off, length, apfs)
+            container = pyfsapfs.open(apfs)
+        else:
+            container = pyfsapfs.open_file_object(_Slice(disk_f, off, length))
         names = []
         for v in container.volumes:
             try:
@@ -258,6 +306,10 @@ def main() -> int:
         print("boot-args.txt:", boot_args)
         print("wrote", args.out)
     finally:
+        try:
+            disk_f.close()
+        except Exception:
+            pass
         if args.keep_apfs:
             print("kept", apfs)
         else:
