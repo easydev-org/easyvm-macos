@@ -135,7 +135,8 @@ xhci = true
         vars_dst = WORK / "macos.vars"
         vars_src = fw / "macos.vars"
         vars_dst.write_bytes(vars_src.read_bytes())
-        boot = fw / "boot.img"
+        # ocless smoke (action.yml) writes boot-ocless.img into the firmware dir
+        boot = fw / os.environ.get("FIRMWARE_BOOT_NAME", "boot.img")
         toml = f"""machine = "q35"
 memory_mib = 12288
 memory_low_mib = 2048

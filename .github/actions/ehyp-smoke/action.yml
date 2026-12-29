@@ -47,6 +47,15 @@ inputs:
     description: 'Where to put the evidence (screenshot.png, console.log, ehyp.log, state.json).'
     required: false
     default: 'ehyp-smoke'
+  ocless:
+    description: >-
+      macOS only: boot WITHOUT OpenCore. Builds the xnu-loader (easy-hypervisor loader/macos-xnu at
+      ehyp_ref), extracts BootKernelExtensions.kc / arv_root_hash / arv_manifest / boot-args.txt from
+      the disk (scripts/extract-macos-boot.py) and builds the ESP with
+      easy-hypervisor scripts/mk-macos-ocless-esp.py. The OpenCore boot.img is then only a FAT32
+      container; BOOTX64.EFI is xnu-loader.efi.
+    required: false
+    default: 'false'
 
 outputs:
   booted:
@@ -68,6 +77,9 @@ runs:
         set -euo pipefail
         sudo apt-get update -qq
         sudo apt-get install -y --no-install-recommends zstd iproute2 dnsmasq qemu-utils ovmf python3-pil python3-numpy >/dev/null
+        if [ "${{ inputs.ocless }}" = "true" ]; then
+          sudo apt-get install -y --no-install-recommends cmake gnu-efi mtools python3-fsapfs >/dev/null
+        fi
         test -c /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
         sudo chmod 666 /dev/kvm
 
@@ -135,6 +147,30 @@ runs:
         bash .github/pull-artifact.sh ghcr.io easydev-org/easyvm-macos macos-firmware-15-vars "$d/macos.vars" 8
         ls -la "$d"
         echo "FIRMWARE_DIR=$d" >> "$GITHUB_ENV"
+
+    - name: build the OpenCore-less ESP (xnu-loader + BootKC extracted from the disk)
+      if: inputs.family == 'macos' && inputs.ocless == 'true'
+      shell: bash
+      env:
+        EHYP_REF: ${{ inputs.ehyp_ref }}
+        DISK: ${{ steps.pull.outputs.raw }}
+      run: |
+        set -euo pipefail
+        # 1. the loader + ESP builder live in easy-hypervisor at ehyp_ref
+        src="$RUNNER_TEMP/easy-hypervisor-ocless"
+        rm -rf "$src"
+        git clone --depth 1 --branch "${EHYP_REF:-feat/win-mac-on-main}" \
+          https://github.com/easydev-org/easy-hypervisor "$src"
+        ( cd "$src/loader/macos-xnu" && mkdir -p build && cd build \
+          && cmake .. -DGNU_EFI_DIR=/usr >/dev/null && make )
+        ls -la "$src/loader/macos-xnu/build/xnu-loader.efi"
+        # 2. extract BootKC / arv / boot-args from the published disk (APFS Preboot, read in place)
+        python3 scripts/extract-macos-boot.py "$DISK" --out "$RUNNER_TEMP/ehyp-ocless/extracted"
+        # 3. boot.img is only the FAT32 ESP container; BOOTX64.EFI becomes xnu-loader.efi
+        python3 "$src/scripts/mk-macos-ocless-esp.py" \
+          "$FIRMWARE_DIR/boot.img" "$src/loader/macos-xnu/build/xnu-loader.efi" \
+          "$RUNNER_TEMP/ehyp-ocless/extracted" "$FIRMWARE_DIR/boot-ocless.img"
+        echo "FIRMWARE_BOOT_NAME=boot-ocless.img" >> "$GITHUB_ENV"
 
     - name: boot the disk with ehyp and prove the desktop
       id: boot

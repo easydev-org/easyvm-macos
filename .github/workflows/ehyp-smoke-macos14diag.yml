@@ -33,6 +33,9 @@ on:
       agent_timeout_sec:
         description: "seconds to wait for the reverse easyvm-agent to connect"
         default: "300"
+      ocless:
+        description: "boot WITHOUT OpenCore: xnu-loader.efi + BootKC extracted from the disk on a bare ESP"
+        default: "false"
 
 concurrency:
   group: ehyp-smoke-macos14diag
@@ -61,6 +64,7 @@ jobs:
           ehyp_release: ${{ inputs.ehyp_release }}
           ehyp_ref: ${{ inputs.ehyp_ref }}
           artifacts_dir: ehyp-smoke
+          ocless: ${{ inputs.ocless }}
 
       - name: upload the evidence (screenshot, console, ehyp log)
         if: always()
