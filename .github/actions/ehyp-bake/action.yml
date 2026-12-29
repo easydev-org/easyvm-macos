@@ -186,14 +186,6 @@ runs:
         tar -xf "$d/drivers-darwin.tar" -C "$d"
         test -s "$d/evcore.tgz"
         test -s "$d/evcore-evrp-runner"
-        # Inject evcore.kext into the OpenCore ESP (Kernel/Add) so OpenCore puts it into the
-        # BootKC at boot. The installed system has no KDK, so `kmutil build-collection` cannot
-        # rebuild the AuxKC for an unsigned /Library/Extensions/evcore.kext; Kernel/Add is the
-        # route verified on real macOS 14 (easy-vm-virtio shims/darwin/evcore_test_real.py).
-        mkdir -p "$d/kext"
-        tar -xzf "$d/evcore.tgz" -C "$d/kext"
-        test -d "$d/kext/evcore.kext"
-        python3 scripts/inject-evc-boot.py "$d/boot.img" "$d/kext/evcore.kext"
         # Recovery is a compressed DMG; bake.py patches it and converts it to a raw HFS image.
         sudo apt-get install -y --no-install-recommends dmg2img >/dev/null
         ls -la "$d"
