@@ -240,14 +240,22 @@ def main() -> int:
             except Exception:
                 continue
             # Thresholds from the six-disk sweep: OVMF/macOS firmware is dark (mean < 5), a Windows
-            # login/desktop is > 25 mean with > 200k non-black pixels, a macOS login window is dark
-            # (mean 1.2..5) but has > 15000 non-black pixels; the desktop is > 200k non-black pixels.
+            # login/desktop is > 25 mean with > 200k non-black pixels; the macOS desktop is > 200k
+            # non-black pixels (mean ~200-240), the login window is dark (mean 1.2..5) with > 15000
+            # non-black pixels.
+            #
+            # NOT "any 15k..200k non-black frame": with -v in boot-args XNU prints the verbose boot
+            # log to the framebuffer (white text on black, ~88k non-black pixels, mean ~13) and
+            # that was accepted as "booted" 5.4 s in, long before the desktop.  The agent leg then
+            # started polling the guest 5 s after boot (the agent dials in only after launchd is up)
+            # and failed.  Require the desktop (> 200k), or the dark login window (mean <= 6) with
+            # > 15k non-black pixels.  A verbose-boot text frame is not accepted.
             if s["pixels_nonblack"] > 200_000:
                 booted = True
                 shot = png
                 stats = s
                 break
-            if FAMILY == "macos" and 15_000 < s["pixels_nonblack"] < 200_000 and s["mean"] > 1.0:
+            if FAMILY == "macos" and 15_000 < s["pixels_nonblack"] < 200_000 and 1.0 < s["mean"] <= 6.0:
                 # login window is on screen; acceptable arrival for the boot claim
                 booted = True
                 shot = png

@@ -49,7 +49,9 @@ def main() -> int:
                 info = str(r.get("output", ""))
                 break
             err = str(r.get("error", ""))
-            if "no agent channel" in err:
+            if "no agent channel" in err or "reverse channel removed" in err:
+                # ehyp removed the easyvm-agent reverse channel; EVRP over evio-channel replaces it
+                # (the agent leg is only meaningful for disks/agents that still speak it).
                 print("::error::%s" % err)
                 break
         except Exception as e:
