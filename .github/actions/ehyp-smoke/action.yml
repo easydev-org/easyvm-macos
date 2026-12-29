@@ -56,6 +56,13 @@ inputs:
       container; BOOTX64.EFI is xnu-loader.efi.
     required: false
     default: 'false'
+  wait_agent:
+    description: >-
+      Wait for the guest's reverse easyvm-agent after the desktop. ehyp removed that channel
+      (EVRP over evio-channel replaces it), so for macOS disks set this to false to gate on the
+      desktop alone.
+    required: false
+    default: 'true'
 
 outputs:
   booted:
@@ -195,6 +202,7 @@ runs:
 
     - name: wait for the reverse easyvm-agent
       id: agent
+      if: inputs.wait_agent == 'true'
       shell: bash
       env:
         WORK: ${{ inputs.artifacts_dir }}
