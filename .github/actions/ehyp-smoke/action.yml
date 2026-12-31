@@ -53,6 +53,12 @@ inputs:
     description: 'ghcr tag holding drivers-darwin.tar (evcore.tgz + evcore-evrp-runner) when inject_drivers is true.'
     required: false
     default: 'drivers-darwin'
+  ocless_driver_tag:
+    description: >-
+      ghcr tag holding the evcore-only driver bundle (evcore.tgz + evcore-evrp-runner) that is
+      prelinked into the BootKC with kc-builder for the OpenCore-less boot.
+    required: false
+    default: 'drivers-darwin-ocless'
   artifacts_dir:
     description: 'Where to put the evidence (screenshot.png, console.log, ehyp.log, state.json).'
     required: false
@@ -189,6 +195,7 @@ runs:
       if: inputs.family == 'macos' && inputs.ocless == 'true'
       shell: bash
       env:
+        GITHUB_TOKEN: ${{ github.token }}
         EHYP_REF: ${{ inputs.ehyp_ref }}
         DISK: ${{ steps.pull.outputs.raw }}
       run: |
@@ -215,7 +222,8 @@ runs:
         if [ "${{ inputs.inject_drivers }}" = "true" ]; then
           d="$RUNNER_TEMP/ehyp-drivers-ocless"
           rm -rf "$d"; mkdir -p "$d/kext"
-          bash .github/pull-artifact.sh ghcr.io "${{ inputs.disk_repository }}" "${{ inputs.driver_tag }}" "$d/drivers-darwin.tar" 8
+          # the ocless BootKC prelink needs the evcore-only driver bundle (drivers-darwin-ocless)
+          bash .github/pull-artifact.sh ghcr.io "${{ inputs.disk_repository }}" "${{ inputs.ocless_driver_tag }}" "$d/drivers-darwin.tar" 8
           tar -xf "$d/drivers-darwin.tar" -C "$d"
           tar -xzf "$d/evcore.tgz" -C "$d/kext"
           test -d "$d/kext/evcore.kext"
