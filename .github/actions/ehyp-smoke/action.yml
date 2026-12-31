@@ -228,6 +228,7 @@ runs:
           tar -xzf "$d/evcore.tgz" -C "$d/kext"
           test -d "$d/kext/evcore.kext"
           EXTRACT_SCRIPT="$PWD/scripts/extract-macos-boot.py" \
+          PYTHONPATH="$RUNNER_TEMP/pyfsapfs-wheel" \
             python3 "$src/scripts/macos-ocless-bootkc.py" \
               "$DISK" "$FIRMWARE_DIR/boot.img" "$src/loader/macos-xnu/build/xnu-loader.efi" \
               "$d/kext/evcore.kext" "$FIRMWARE_DIR/boot-ocless.img"
