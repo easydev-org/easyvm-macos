@@ -227,11 +227,13 @@ runs:
           https://github.com/easydev-org/easy-hypervisor "$src"
         ( cd "$src/loader/macos-xnu" && mkdir -p build && cd build \
           && cmake .. -DGNU_EFI_DIR=/usr >/dev/null && make )
-        test -x "$src/loader/macos-xnu/build/xnu-loader.efi" -o -f "$src/loader/macos-xnu/build/xnu-loader.efi"
-        # extract-macos-boot.py reads the (still empty) target disk? No: PHASE D boots the installed
-        # disk, whose Preboot volume only exists after PHASE B/C. The BootKC/arv/boot-args are
-        # therefore extracted inside bake.py right before PHASE D (see ocless_esp()).
+        test -f "$src/loader/macos-xnu/build/xnu-loader.efi"
+        # The BootKC/arv/boot-args can only be extracted once the disk is installed (PHASE B/C);
+        # bake.py builds the ocless ESP right before PHASE D (build_ocless_boot).
+        # pyfsapfs wheel: Ubuntu 24.04's distro python3-fsapfs cannot decrypt APFS key bags.
+        python3 scripts/fetch-pyfsapfs-wheel.py --out "$RUNNER_TEMP/pyfsapfs-wheel"
         echo "ocless_src=$src" >> "$GITHUB_ENV"
+        echo "pyfsapfs_wheel=$RUNNER_TEMP/pyfsapfs-wheel" >> "$GITHUB_ENV"
 
     - name: bake the disk with ehyp and prove EVRP over evio
       id: bake
@@ -256,6 +258,7 @@ runs:
         EHYP_OCLESS_SRC: ${{ env.ocless_src }}
         EHYP_OCLESS_KEXT: ${{ steps.assets.outputs.dir }}/kext-ocless/evcore.kext
         EHYP_OCLESS_BOOT: ${{ steps.assets.outputs.dir }}/boot.img
+        PYTHONPATH: ${{ env.pyfsapfs_wheel }}
       run: |
         set -euo pipefail
         mkdir -p "$WORK" "$SHARE_DIR"
