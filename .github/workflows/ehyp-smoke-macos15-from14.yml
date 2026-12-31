@@ -39,6 +39,9 @@ on:
       wait_agent:
         description: "wait for the reverse easyvm-agent after the desktop (ehyp removed that channel; default false)"
         default: "false"
+      inject_drivers:
+        description: "inject evcore.kext into the OpenCore boot.img Kernel/Add (BootKC) so EVRP works without a KDK"
+        default: "false"
 
 concurrency:
   group: ehyp-smoke-macos15-from14
@@ -69,6 +72,7 @@ jobs:
           artifacts_dir: ehyp-smoke
           ocless: ${{ inputs.ocless }}
           wait_agent: ${{ inputs.wait_agent }}
+          inject_drivers: ${{ inputs.inject_drivers }}
 
       - name: upload the evidence (screenshot, console, ehyp log)
         if: always()
