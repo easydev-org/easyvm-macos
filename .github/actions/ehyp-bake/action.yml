@@ -35,6 +35,12 @@ inputs:
     description: 'ghcr tag holding the drivers-darwin.tar bundle (evcore.tgz + evcore-evrp-runner).'
     required: false
     default: 'drivers-darwin'
+  ocless_driver_tag:
+    description: >-
+      ghcr tag holding the evcore-only driver bundle (evcore.tgz + evcore-evrp-runner) that is
+      prelinked into the BootKC with kc-builder for the OpenCore-less PHASE D boot.
+    required: false
+    default: 'drivers-darwin-ocless'
   disks_repository:
     description: 'ghcr repository that holds the assets and receives the baked disk.'
     required: true
@@ -194,10 +200,38 @@ runs:
         tar -xzf "$d/evcore.tgz" -C "$d/kext"
         test -d "$d/kext/evcore.kext"
         python3 scripts/inject-evc-boot.py "$d/boot.img" "$d/kext/evcore.kext"
+        # The OpenCore-less PHASE D boot (xnu-loader + BootKC) needs evcore prelinked into the
+        # BootKC with kc-builder. Use the evcore-only driver bundle (stock BootKC has no
+        # IOGraphicsFamily, so the GPU personality would leave unresolved IOFramebuffer symbols).
+        bash .github/pull-artifact.sh ghcr.io "$DISK_REPO" "${{ inputs.ocless_driver_tag }}" "$d/drivers-darwin-ocless.tar" 8
+        mkdir -p "$d/kext-ocless"
+        tar -xf "$d/drivers-darwin-ocless.tar" -C "$d/kext-ocless"
+        tar -xzf "$d/kext-ocless/evcore.tgz" -C "$d/kext-ocless"
+        test -d "$d/kext-ocless/evcore.kext"
         # Recovery is a compressed DMG; bake.py patches it and converts it to a raw HFS image.
-        sudo apt-get install -y --no-install-recommends dmg2img >/dev/null
+        sudo apt-get install -y --no-install-recommends dmg2img cmake gnu-efi >/dev/null
         ls -la "$d"
         echo "dir=$d" >> "$GITHUB_OUTPUT"
+
+    - name: build the OpenCore-less PHASE D ESP (xnu-loader + BootKC with evcore prelinked)
+      shell: bash
+      env:
+        EHYP_REF: ${{ inputs.ehyp_ref }}
+        DISK_REPO: ${{ inputs.disks_repository }}
+        ASSETS: ${{ steps.assets.outputs.dir }}
+      run: |
+        set -euo pipefail
+        src="$RUNNER_TEMP/easy-hypervisor-ocless"
+        rm -rf "$src"
+        git clone --depth 1 --branch "${EHYP_REF:-feat/win-mac-on-main}" \
+          https://github.com/easydev-org/easy-hypervisor "$src"
+        ( cd "$src/loader/macos-xnu" && mkdir -p build && cd build \
+          && cmake .. -DGNU_EFI_DIR=/usr >/dev/null && make )
+        test -x "$src/loader/macos-xnu/build/xnu-loader.efi" -o -f "$src/loader/macos-xnu/build/xnu-loader.efi"
+        # extract-macos-boot.py reads the (still empty) target disk? No: PHASE D boots the installed
+        # disk, whose Preboot volume only exists after PHASE B/C. The BootKC/arv/boot-args are
+        # therefore extracted inside bake.py right before PHASE D (see ocless_esp()).
+        echo "ocless_src=$src" >> "$GITHUB_ENV"
 
     - name: bake the disk with ehyp and prove EVRP over evio
       id: bake
@@ -219,6 +253,9 @@ runs:
         EHYP_EVIO: '1'
         EVCORE_TGZ: ${{ steps.assets.outputs.dir }}/evcore.tgz
         EVCORE_RUNNER: ${{ steps.assets.outputs.dir }}/evcore-evrp-runner
+        EHYP_OCLESS_SRC: ${{ env.ocless_src }}
+        EHYP_OCLESS_KEXT: ${{ steps.assets.outputs.dir }}/kext-ocless/evcore.kext
+        EHYP_OCLESS_BOOT: ${{ steps.assets.outputs.dir }}/boot.img
       run: |
         set -euo pipefail
         mkdir -p "$WORK" "$SHARE_DIR"

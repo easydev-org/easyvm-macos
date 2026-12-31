@@ -88,7 +88,7 @@ def prepare_recovery() -> pathlib.Path:
 def write_config(toml_path: pathlib.Path, recovery: bool, picker_boot: bool = False) -> None:
     vars_dst = WORK / "macos.vars"
     shutil.copyfile(VARS, vars_dst)
-    boot = WORK / "boot-finalize.img" if picker_boot else BOOT
+    boot = pathlib.Path(os.environ["EHYP_BOOT_OVERRIDE"]) if os.environ.get("EHYP_BOOT_OVERRIDE") else (WORK / "boot-finalize.img" if picker_boot else BOOT)
     usb = f'usb_disks = ["{WORK / "recovery.raw"}"]\n' if recovery else ""
     tap = os.environ.get("EHYP_TAP", "")
     if tap:
@@ -205,6 +205,31 @@ def frame_mean(png: bytes) -> tuple[float, tuple[int, int]]:
     im = Image.open(io.BytesIO(png)).convert("L")
     a = np.asarray(im, dtype=np.uint8)
     return float(a.mean()), im.size
+
+
+def build_ocless_boot() -> pathlib.Path | None:
+    """Build the OpenCore-less ESP for PHASE D: xnu-loader + BootKC with evcore prelinked.
+
+    PHASE A/B/C still need OpenCore (the Recovery installer + picker are OpenCore boot.img), but
+    the installed disk is booted by xnu-loader.efi with evcore.kext linked into the BootKC by
+    kc-builder (scripts/macos-ocless-bootkc.py in easy-hypervisor). No OpenCore, no KDK.
+    """
+    src = os.environ.get("EHYP_OCLESS_SRC", "")
+    kext = os.environ.get("EHYP_OCLESS_KEXT", "")
+    boot_img = os.environ.get("EHYP_OCLESS_BOOT", "")
+    if not (src and kext and boot_img):
+        return None
+    loader = pathlib.Path(src) / "loader" / "macos-xnu" / "build" / "xnu-loader.efi"
+    out = WORK / "boot-ocless.img"
+    log("PHASE D: building OpenCore-less ESP (xnu-loader + kc-builder BootKC with evcore)")
+    env = dict(os.environ)
+    env["EXTRACT_SCRIPT"] = str(pathlib.Path(os.environ.get("MACOS_STEPS", "14/steps")).resolve().parent.parent / "scripts" / "extract-macos-boot.py")
+    subprocess.run(
+        [sys.executable, str(pathlib.Path(src) / "scripts" / "macos-ocless-bootkc.py"),
+         str(DISK), boot_img, str(loader), kext, str(out)],
+        check=True, env=env,
+    )
+    return out
 
 
 def start(recovery: bool, picker_boot: bool = False) -> None:
@@ -551,6 +576,10 @@ def main() -> int:
 
     # ---------------- PHASE D: boot installed disk, wait for EVRP over evio ----------------
     log("PHASE D: boot the installed disk and wait for EVRP over evio-channel")
+    ocless = build_ocless_boot()
+    if ocless is not None:
+        os.environ["EHYP_BOOT_OVERRIDE"] = str(ocless)
+        log("PHASE D: booting OpenCore-less ESP %s" % ocless)
     start(recovery=False)
     for _ in range(6):
         time.sleep(5)
